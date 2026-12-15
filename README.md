@@ -11,8 +11,8 @@ Head-to-head comparison of two posterior samplers for image inverse problems, ru
 
 | Folder | Contents |
 | --- | --- |
-| `GLINT_Results/` | <samples, metrics, logs from GLINT> |
-| `NSPS_Results/` | <samples, metrics, logs from NSPS> |
+| `GLINT/` | <samples, metrics, logs from GLINT> |
+| `NSPS/` | <samples, metrics, logs from NSPS> |
 
 ## Problem setup
 
