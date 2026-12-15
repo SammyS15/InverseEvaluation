@@ -1,0 +1,17 @@
+task,index,image,seed,sigma,truth,res_sq_truth
+0,0,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_000.png,3000,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i000/truth.npz,1658.0363
+1,1,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_001.png,3001,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i001/truth.npz,1665.2692
+2,2,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_002.png,3002,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i002/truth.npz,1657.7080
+3,3,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_003.png,3003,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i003/truth.npz,1655.0707
+4,4,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_004.png,3004,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i004/truth.npz,1673.3252
+5,5,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_005.png,3005,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i005/truth.npz,1657.5213
+6,6,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_006.png,3006,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i006/truth.npz,1664.1219
+7,7,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_007.png,3007,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i007/truth.npz,1656.8908
+8,8,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_008.png,3008,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i008/truth.npz,1662.2315
+9,9,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_009.png,3009,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i009/truth.npz,1642.7808
+10,10,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_010.png,3010,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i010/truth.npz,1659.3502
+11,11,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_011.png,3011,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i011/truth.npz,1656.5659
+12,12,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_012.png,3012,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i012/truth.npz,1671.6959
+13,13,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_013.png,3013,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i013/truth.npz,1664.1125
+14,14,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_014.png,3014,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i014/truth.npz,1653.2879
+15,15,/lustre09/project/6044613/sammys15/SA_1B_Data/ground_truth_512x512/img_015.png,3015,0.1,/lustre09/project/6044613/sammys15/SA_1B_Data/sa1b16_256x256_sigma0.1/i015/truth.npz,1660.6976

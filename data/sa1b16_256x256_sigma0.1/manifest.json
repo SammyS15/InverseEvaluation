@@ -1,0 +1,146 @@
+[
+  {
+    "index": 0,
+    "seed": 3000,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i000",
+    "res_sq_truth": 1658.036264025795,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_000.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 1,
+    "seed": 3001,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i001",
+    "res_sq_truth": 1665.2692479238406,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_001.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 2,
+    "seed": 3002,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i002",
+    "res_sq_truth": 1657.7080134404969,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_002.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 3,
+    "seed": 3003,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i003",
+    "res_sq_truth": 1655.0707318632517,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_003.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 4,
+    "seed": 3004,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i004",
+    "res_sq_truth": 1673.325198980791,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_004.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 5,
+    "seed": 3005,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i005",
+    "res_sq_truth": 1657.5213443075231,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_005.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 6,
+    "seed": 3006,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i006",
+    "res_sq_truth": 1664.1219334460561,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_006.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 7,
+    "seed": 3007,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i007",
+    "res_sq_truth": 1656.8908359204931,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_007.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 8,
+    "seed": 3008,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i008",
+    "res_sq_truth": 1662.231455427299,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_008.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 9,
+    "seed": 3009,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i009",
+    "res_sq_truth": 1642.7808396538994,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_009.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 10,
+    "seed": 3010,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i010",
+    "res_sq_truth": 1659.350246615294,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_010.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 11,
+    "seed": 3011,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i011",
+    "res_sq_truth": 1656.5658968744006,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_011.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 12,
+    "seed": 3012,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i012",
+    "res_sq_truth": 1671.6958762308009,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_012.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 13,
+    "seed": 3013,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i013",
+    "res_sq_truth": 1664.1124903059863,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_013.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 14,
+    "seed": 3014,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i014",
+    "res_sq_truth": 1653.2878724443585,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_014.png",
+    "sigma": 0.1
+  },
+  {
+    "index": 15,
+    "seed": 3015,
+    "class_label": 1000,
+    "dir": "results/sa1b16_sigma0.1/i015",
+    "res_sq_truth": 1660.6976272150637,
+    "image": "/scratch/sammys15/PhD_Research/LATINO-PRO/results_SA1B/ground_truth/img_015.png",
+    "sigma": 0.1
+  }
+]
