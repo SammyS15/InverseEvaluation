@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "glint-vs-nsps"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = ["numpy", "matplotlib", "inverse-evaluation"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

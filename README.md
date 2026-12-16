@@ -9,10 +9,14 @@ Head-to-head comparison of two posterior samplers for image inverse problems, ru
 
 ## Repository layout
 
-| Folder | Contents |
+| Path | Contents |
 | --- | --- |
-| `GLINT/` | <samples, metrics, logs from GLINT> |
-| `NSPS/` | <samples, metrics, logs from NSPS> |
+| `src/glint_vs_nsps/` | Shared metrics and plots |
+| `scripts/make_results.sh` | Rebuilds every metric and figure from `data/` |
+| `data/` | Shared truths, observations and posterior samples |
+| `GLINT/` | GLINT notes and code |
+| `NSPS/` | NSPS notes; `optimizers/` holds gradient descent, Adam and prox on NSPS samples |
+| `results/` | Generated output; git keeps only `metrics.csv` and `plots/metrics.png` |
 
 ## Problem setup
 
@@ -33,7 +37,36 @@ The inpainting setup follows LATINO.
 
 ## Reproducing
 
-TBD
+Install once, with `Inverse_Evaluation` from its local folder until it is on PyPI:
+
+```bash
+pip install -e ../Inverse_Evaluation
+pip install -e .
+```
+
+Each method puts one file per image in the data folder, `data/sa1b16_256x256_sigma0.1/iNNN/<method>_posterior.npz` (`nsps_posterior.npz`, `glint_posterior.npz`), with `x` of shape (samples, 3, 256, 256) on [-1, 1].
+
+```python
+from glint_vs_nsps import evaluate, plot_grids, plot_metrics, plot_samples
+
+methods = ["NSPS", "GLINT"]
+evaluate(methods, reference="prior_reference.npz", clip="clip-vit-large-patch14-336")
+plot_metrics()
+plot_grids(methods)
+plot_samples(methods)
+```
+
+To rebuild everything, for NSPS and for NSPS against NSPS + gradient descent:
+
+```bash
+REFERENCE=prior_reference.npz CLIP=clip-vit-large-patch14-336 scripts/make_results.sh
+```
+
+`results/` holds NSPS (and GLINT once its files exist) on all their shared images. `results/nsps_vs_gd/` compares NSPS with NSPS + GD on the images and samples that gradient descent has finished. Without `REFERENCE` and `CLIP`, CMMD is skipped.
+
+A method with no files is skipped with a warning. Methods in one comparison are scored on the images they share and on the same number of samples. A method named `NSPS+GD` reads `nsps_gd_posterior.npz`.
+
+New gradient descent results from `NSPS/optimizers/run_local.py` are copied into `data/` by the same script. It looks in `results/optimizers/gd`; set `GD=folder` to read another place.
 
 ## Status
 

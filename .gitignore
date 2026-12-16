@@ -225,3 +225,14 @@ __marimo__/
 .streamlit/secrets.toml
 
 models
+
+.DS_Store
+
+# outputs of glint_vs_nsps
+results/**
+!results/**/
+!results/**/metrics.csv
+!results/**/plots/metrics.png
+
+# output of an older optimizer run
+/Optimizers/
