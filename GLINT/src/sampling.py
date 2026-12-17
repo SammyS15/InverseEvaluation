@@ -36,9 +36,9 @@ class Model:
 
 @dataclass
 class Samples:
-    images: Tensor  # [B, S, 3, 512, 512] in [-1, 1]
+    images: Tensor   # [B, S, 3, 512, 512] in [-1, 1]
     latents: Tensor  # [B, S, 4, 64, 64]
-    seeds: Tensor  # [B, S]
+    seeds: Tensor    # [B, S]
     flagged: Tensor  # [B, S] withheld rows are zeroed
 
 
