@@ -109,6 +109,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
     noise_std is scalar or broadcastable to observation [B, *measurement].
     batch_size limits parallel chains. chunksize limits GLINT nodes per row.
     Each chain has its own DDPM generator, seeded by seed + b*S + s.
+    Alternatively pass one starting seed per observation for independent batches.
     """
     from diffusers import DDPMScheduler
     from diffusers.utils.torch_utils import randn_tensor
@@ -135,6 +136,13 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
     batch_size = n if batch_size is None else batch_size
     if not isinstance(batch_size, int) or batch_size < 1:
         raise ValueError("batch_size must be positive.")
+    if isinstance(seed, int):
+        seeds = torch.arange(seed, seed + n, dtype=torch.long)
+    else:
+        starts = torch.as_tensor(seed, device="cpu", dtype=torch.long)
+        if starts.shape != (B,):
+            raise ValueError("Supply a scalar seed or one starting seed per observation.")
+        seeds = (starts[:, None] + torch.arange(S)).flatten()
 
     scheduler = DDPMScheduler.from_config(
         model.pipe.scheduler.config, prediction_type="epsilon", variance_type="fixed_small",
@@ -142,7 +150,6 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
     )
     scheduler.set_timesteps(steps)
     alpha_bar = scheduler.alphas_cumprod.to(device)
-    seeds = torch.arange(seed, seed + n, dtype=torch.long)
     rng = [torch.Generator(device=device).manual_seed(i) for i in seeds.tolist()]
     x_t = randn_tensor((n, 4, 64, 64), generator=rng, device=device, dtype=torch.float32)
     z_j = fixed_nodes(x_t, K, node_seed, gaussian=likelihood is not glint_local)
