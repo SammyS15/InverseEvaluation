@@ -1,5 +1,7 @@
 from dataclasses import dataclass
 import math
+import os
+from pathlib import Path
 
 import torch
 from torch import Tensor
@@ -11,6 +13,7 @@ else:
 
 MODEL = "stable-diffusion-v1-5/stable-diffusion-v1-5"
 REVISION = "451f4fe16113bff5a5d2269ed5ad43b0592e9a14"
+MODEL_CACHE = Path(__file__).resolve().parents[2] / "models" / "huggingface"
 
 
 @dataclass
@@ -39,6 +42,25 @@ class Samples:
     flagged: Tensor  # [B, S] withheld rows are zeroed
 
 
+def _model_options(model, *, half):
+    options = {
+        "cache_dir": os.environ.get("HF_HUB_CACHE") or str(MODEL_CACHE),
+        "use_safetensors": True,
+    }
+    if model == MODEL:
+        options["revision"] = REVISION
+        if half:
+            options["variant"] = "fp16"
+    return options
+
+
+def download_model():
+    """Cache the SD 1.5 GPU weights on a connected node without loading them."""
+    from diffusers import StableDiffusionPipeline
+
+    return StableDiffusionPipeline.download(MODEL, **_model_options(MODEL, half=True))
+
+
 @torch.no_grad()
 def load_model(model=MODEL, *, device=None, offline=False):
     """Load SD 1.5 once. This does not start sampling."""
@@ -46,14 +68,9 @@ def load_model(model=MODEL, *, device=None, offline=False):
 
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
     half = device.type == "cuda"
-    options = {}
-    if model == MODEL:
-        options["revision"] = REVISION
-        if half:
-            options["variant"] = "fp16"
     pipe = StableDiffusionPipeline.from_pretrained(
         model, torch_dtype=torch.float16 if half else torch.float32,
-        use_safetensors=True, local_files_only=offline, **options,
+        local_files_only=offline, **_model_options(model, half=half),
     ).to(device)
     pipe.vae.float()
     for module in (pipe.vae, pipe.unet, pipe.text_encoder):
