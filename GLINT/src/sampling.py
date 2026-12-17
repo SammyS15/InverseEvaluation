@@ -135,8 +135,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
     y = torch.as_tensor(observation, device=device).detach()
     if y.ndim < 2 or not y.numel() or y.is_complex() or not torch.isfinite(y).all():
         raise ValueError("Expected finite real observations [B, *measurement].")
-    y = y.float()
-    std = torch.as_tensor(noise_std, device=device, dtype=torch.float32)
+    std = torch.as_tensor(noise_std, device=device, dtype=torch.float64)
     if not torch.isfinite(std).all() or (std <= 0).any():
         raise ValueError("noise_std must be positive and finite.")
     if std.numel() != 1:
@@ -161,7 +160,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
         timestep_spacing="linspace", steps_offset=0, clip_sample=False, thresholding=False,
     )
     scheduler.set_timesteps(steps)
-    alpha_bar = scheduler.alphas_cumprod.to(device=device, dtype=torch.float32)
+    alpha_bar = scheduler.alphas_cumprod.to(device)
     rng = [torch.Generator(device=device).manual_seed(i) for i in seeds.tolist()]
     x_t = randn_tensor((n, 4, 64, 64), generator=rng, device=device, dtype=torch.float32)
     z_j = fixed_nodes(x_t, K, node_seed, gaussian=likelihood is not glint_local)

@@ -73,8 +73,8 @@ def _data(m_t, observation, noise_std):
     y = torch.as_tensor(observation, device=m_t.device)
     if y.is_complex() or y.ndim < 2 or y.shape[0] not in (1, len(m_t)) or not y.numel():
         raise ValueError("Expected real observations with an explicit batch axis.")
-    y = y.detach().to(m_t).expand(len(m_t), *y.shape[1:])
-    std = torch.as_tensor(noise_std, device=y.device, dtype=m_t.dtype).detach()
+    y = y.detach().double().expand(len(m_t), *y.shape[1:])
+    std = torch.as_tensor(noise_std, device=y.device, dtype=torch.float64).detach()
     Sigma_y = torch.broadcast_to(std, y.shape).square()  # diagonal entries only
     if not torch.isfinite(y).all() or not torch.isfinite(Sigma_y).all() or (std <= 0).any():
         raise ValueError("Check the observations and positive finite noise_std.")
@@ -94,9 +94,9 @@ def _nodes(m_t, offsets, weights, chunksize):
         raise ValueError("offsets must be finite [K,*shape] or [B,K,*shape].")
     K = delta.shape[1]
     if weights is None:
-        log_w_j = m_t.new_full((K,), -math.log(K))
+        log_w_j = torch.full((K,), -math.log(K), device=m_t.device, dtype=torch.float64)
     else:
-        w_j = torch.as_tensor(weights, device=m_t.device, dtype=m_t.dtype).detach()
+        w_j = torch.as_tensor(weights, device=m_t.device, dtype=torch.float64).detach()
         if w_j.shape != (K,) or not torch.isfinite(w_j).all() or (w_j < 0).any() or not (w_j > 0).any():
             raise ValueError("Expected K finite nonnegative weights with positive sum.")
         log_w_j = w_j.log().log_softmax(0)
@@ -106,7 +106,7 @@ def _nodes(m_t, offsets, weights, chunksize):
 def _log_normal(A_x, y, S_t):
     if A_x.shape != y.shape or A_x.is_complex():
         raise ValueError("forward must return one real prediction per row shaped like y.")
-    term = (y - A_x.to(y)).square() / S_t + S_t.log() + math.log(2 * math.pi)
+    term = (y - A_x.double()).square() / S_t + S_t.log() + math.log(2 * math.pi)
     return -.5 * term.flatten(1).sum(1)
 
 
@@ -195,7 +195,7 @@ def glint_local(x_t, forward, observation, noise_std, offsets, *, weights=None, 
             if J_delta.shape != (len(m_t), k, *y.shape[1:]) or J_delta.is_complex():
                 raise ValueError("Expected a real directional derivative for each measurement.")
             w = w_j[start:start+k].reshape(1, k, *([1] * (y.ndim - 1)))
-            S_t.add_((w * J_delta.to(S_t).square()).sum(1))
+            S_t.add_((w * J_delta.double().square()).sum(1))
     u = m_t.detach().requires_grad_(True)
     log_prob = _log_normal(forward(u), y, S_t)
     b_t, = torch.autograd.grad(log_prob.sum(), u)
