@@ -112,7 +112,7 @@ def posterior_epsilon(x_t, forward, observation, noise_std, offsets, *, weights=
 @torch.no_grad()
 def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint_local,
                      draws=1, batch_size=None, steps=300, seed=7, K=16, node_seed=9251,
-                     weights=None, chunksize=2, score_cap=.85):
+                     weights=None, chunksize=2, score_cap=.85, on_step=None):
     """Draw S=draws samples for each of B observations. Return CPU tensors.
 
     forward maps a batch of clean latents to measurements, as in likelihood.py.
@@ -121,6 +121,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
     batch_size limits parallel chains. chunksize limits GLINT nodes per row.
     Each chain has its own DDPM generator, seeded by seed + b*S + s.
     Alternatively pass one starting seed per observation for independent batches.
+    If provided, on_step(completed, total) runs after each successful DDPM step.
     """
     from diffusers import DDPMScheduler
     from diffusers.utils.torch_utils import randn_tensor
@@ -166,7 +167,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
     z_j = fixed_nodes(x_t, K, node_seed, gaussian=likelihood is not glint_local)
     rows = torch.arange(B, device=device).repeat_interleave(S)
 
-    for tc in scheduler.timesteps:
+    for step, tc in enumerate(scheduler.timesteps, start=1):
         t = tc.to(device)
         alpha_t, sigma_t = alpha_bar[t].sqrt(), (1 - alpha_bar[t]).sqrt()
         offsets = sigma_t * z_j
@@ -183,6 +184,8 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
         x_t = scheduler.step(guided, tc, x_t, generator=rng, return_dict=False)[0]
         if not torch.isfinite(x_t).all():
             raise FloatingPointError(f"Nonfinite DDPM state at t={int(tc)}.")
+        if on_step is not None:
+            on_step(step, steps)
 
     images, flags = [], []
     for x_0 in x_t.split(batch_size):

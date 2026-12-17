@@ -1,6 +1,7 @@
 import argparse
 from pathlib import Path
 import sys
+import time
 
 import numpy as np
 
@@ -60,15 +61,13 @@ class Posterior:
         self.samples[self.count:self.count + len(accepted)] = (accepted + 1) / 2
         self.count += len(accepted)
         self.attempts += len(flags)
-        print(f"{self.path.stem}: {self.count}/{DRAWS} accepted, "
-              f"{self.attempts - self.count} withheld", flush=True)
         if self.count == DRAWS:
             with self.path.open("xb") as output:
                 np.savez(output, x_true=self.x_true, samples=self.samples, mask=KEEP)
             self.samples = None
 
 
-def run_batches(jobs, batch_size, observations_per_gpu, draw):
+def run_batches(jobs, batch_size, observations_per_gpu, draw, report=print):
     """Round-robin within a batch, filling spare slots as observations finish."""
     while True:
         active = [job for job in jobs if job.count < DRAWS][:observations_per_gpu]
@@ -87,15 +86,19 @@ def run_batches(jobs, batch_size, observations_per_gpu, draw):
             sizes[i] += 1
         seeds = [job.seed + job.attempts + j for job, size in zip(active, sizes) for j in range(size)]
         y = np.stack([job.y for job, size in zip(active, sizes) for _ in range(size)])
+        report("Starting " + ", ".join(f"{job.path.stem} x {size}" for job, size in zip(active, sizes) if size))
         images, flags = draw(y, seeds)
         start = 0
         for job, size in zip(active, sizes):
             if size:
                 job.append(images[start:start + size], flags[start:start + size])
                 start += size
+        report(" | ".join(f"{job.path.stem} {job.count}/{DRAWS} accepted, "
+                          f"{job.attempts - job.count} withheld" + (" (saved)" if job.count == DRAWS else "")
+                          for job in active))
 
 
-def worker(rank, args):
+def worker(rank, args, counts):
     import torch
     from GLINT.src.forward import Inpainting
     from GLINT.src.likelihood import glint_local
@@ -104,20 +107,39 @@ def worker(rank, args):
     torch.cuda.set_device(rank)
     jobs = [Posterior(args.output, i, observation(args.images, i))
             for i in range(rank, COUNT, GPUS)]
+
+    def report(message):
+        # Share only accepted counts and serialize whole lines across workers.
+        with counts.get_lock():
+            counts[rank] = sum(job.count for job in jobs)
+            done = sum(counts)
+            total = COUNT * DRAWS
+            print(f"[GPU {rank} | {done}/{total} overall ({done / total:.1%})] {message}", flush=True)
+
     if all(job.count == DRAWS for job in jobs):
-        print(f"GPU {rank}: all observations already complete.", flush=True)
+        report("All observations already complete.")
         return
+    report("Loading SD 1.5")
     model = load_model(device=f"cuda:{rank}", offline=args.offline)
     forward = Inpainting(model.decode, torch.from_numpy(KEEP)).to(model.context.device)
 
     def draw(y, seeds):
+        started = time.monotonic()
+
+        def on_step(step, total):
+            if step % 50 == 0 or step == total:
+                elapsed = time.monotonic() - started
+                remaining = elapsed * (total - step) / step
+                report(f"DDPM {step}/{total} | {elapsed:.0f}s elapsed | ~{remaining:.0f}s left in denoising")
+
         result = sample_posterior(
             model, forward, y, NOISE_STD, likelihood=glint_local, draws=1,
             batch_size=args.batch_size, steps=STEPS, seed=seeds, K=PROBES, chunksize=args.chunksize,
+            on_step=on_step,
         )
         return result.images[:, 0].numpy(), result.flagged[:, 0].numpy()
 
-    run_batches(jobs, args.batch_size, args.observations_per_gpu, draw)
+    run_batches(jobs, args.batch_size, args.observations_per_gpu, draw, report)
 
 
 def main():
@@ -138,7 +160,9 @@ def main():
     if torch.cuda.device_count() < GPUS:
         raise SystemExit(f"Expected {GPUS} visible CUDA GPUs, found {torch.cuda.device_count()}.")
     args.output.mkdir(parents=True, exist_ok=True)
-    torch.multiprocessing.spawn(worker, args=(args,), nprocs=GPUS)
+    counts = torch.multiprocessing.get_context("spawn").Array("i", GPUS)
+    torch.multiprocessing.spawn(worker, args=(args, counts), nprocs=GPUS)
+    print(f"Complete. {sum(counts)} accepted samples across {COUNT} fiducials in {args.output}", flush=True)
 
 
 if __name__ == "__main__":
