@@ -1,0 +1,145 @@
+import argparse
+from pathlib import Path
+import sys
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from GLINT.src.sa1b import IMAGES, KEEP, NOISE_STD, OUTPUT, SAMPLE_SEED, observation
+
+
+GPUS = 4
+COUNT = 16
+DRAWS = 64
+MAX_ATTEMPTS = 2 * DRAWS  # Reserve disjoint seeds for any withheld draws.
+STEPS = 300
+PROBES = 16
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--batch-size", type=int, default=2,
+                        help="Maximum total parallel chains per GPU (default 2).")
+    parser.add_argument("--observations-per-gpu", type=int, choices=range(1, COUNT // GPUS + 1),
+                        default=1, help="Observations sharing each GPU batch (default 1).")
+    parser.add_argument("--chunksize", type=int, default=1, choices=range(1, PROBES + 1),
+                        help="GLINT probes evaluated together per chain (default 1).")
+    parser.add_argument("--images", type=Path, default=IMAGES, help="Input directory with img_NNN.png.")
+    parser.add_argument("--output", type=Path, default=OUTPUT,
+                        help="HFLT_Metrics folder (default GLINT/results/glint_local).")
+    parser.add_argument("--offline", action="store_true", help="Use cached SD 1.5 weights only.")
+    parser.add_argument("--dry-run", action="store_true", help="Check inputs and assignments without GPUs or writes.")
+    args = parser.parse_args()
+    if args.batch_size < args.observations_per_gpu:
+        parser.error("--batch-size must allow at least one chain per concurrent observation")
+    return args
+
+
+class Posterior:
+    """Accumulate draws in RAM and write one complete HFLT_Metrics fiducial."""
+
+    def __init__(self, folder, index, truth):
+        self.path = folder / f"fiducial_{index:03d}.npz"
+        self.y = truth["y"][:, KEEP]
+        self.x_true = (truth["x_true"] + 1) / 2
+        self.seed = SAMPLE_SEED + index * MAX_ATTEMPTS
+        self.attempts = self.count = 0
+        self.samples = None
+        if self.path.exists():
+            with np.load(self.path) as saved:
+                if (not np.array_equal(saved["x_true"], self.x_true)
+                        or not np.array_equal(saved["mask"], KEEP)
+                        or saved["samples"].shape != (DRAWS, *self.x_true.shape)):
+                    raise ValueError(f"Incompatible fiducial: {self.path}")
+            self.count = DRAWS
+
+    def append(self, images, flags):
+        if self.samples is None:
+            self.samples = np.empty((DRAWS, *self.x_true.shape), dtype=np.float32)
+        accepted = images[~flags]
+        self.samples[self.count:self.count + len(accepted)] = (accepted + 1) / 2
+        self.count += len(accepted)
+        self.attempts += len(flags)
+        print(f"{self.path.stem}: {self.count}/{DRAWS} accepted, "
+              f"{self.attempts - self.count} withheld", flush=True)
+        if self.count == DRAWS:
+            with self.path.open("xb") as output:
+                np.savez(output, x_true=self.x_true, samples=self.samples, mask=KEEP)
+            self.samples = None
+
+
+def run_batches(jobs, batch_size, observations_per_gpu, draw):
+    """Round-robin within a batch, filling spare slots as observations finish."""
+    while True:
+        active = [job for job in jobs if job.count < DRAWS][:observations_per_gpu]
+        if not active:
+            return
+        for job in active:
+            if job.attempts >= MAX_ATTEMPTS:
+                raise RuntimeError(f"Too many withheld samples for {job.path}")
+        sizes = [0] * len(active)
+        for _ in range(batch_size):
+            available = [i for i, job in enumerate(active)
+                         if job.count + sizes[i] < DRAWS and job.attempts + sizes[i] < MAX_ATTEMPTS]
+            if not available:
+                break
+            i = min(available, key=lambda i: (sizes[i], active[i].count))
+            sizes[i] += 1
+        seeds = [job.seed + job.attempts + j for job, size in zip(active, sizes) for j in range(size)]
+        y = np.stack([job.y for job, size in zip(active, sizes) for _ in range(size)])
+        images, flags = draw(y, seeds)
+        start = 0
+        for job, size in zip(active, sizes):
+            if size:
+                job.append(images[start:start + size], flags[start:start + size])
+                start += size
+
+
+def worker(rank, args):
+    import torch
+    from GLINT.src.forward import Inpainting
+    from GLINT.src.likelihood import glint_local
+    from GLINT.src.sampling import load_model, sample_posterior
+
+    torch.cuda.set_device(rank)
+    jobs = [Posterior(args.output, i, observation(args.images, i))
+            for i in range(rank, COUNT, GPUS)]
+    if all(job.count == DRAWS for job in jobs):
+        print(f"GPU {rank}: all observations already complete.", flush=True)
+        return
+    model = load_model(device=f"cuda:{rank}", offline=args.offline)
+    forward = Inpainting(model.decode, torch.from_numpy(KEEP)).to(model.context.device)
+
+    def draw(y, seeds):
+        result = sample_posterior(
+            model, forward, y, NOISE_STD, likelihood=glint_local, draws=1,
+            batch_size=args.batch_size, steps=STEPS, seed=seeds, K=PROBES, chunksize=args.chunksize,
+        )
+        return result.images[:, 0].numpy(), result.flagged[:, 0].numpy()
+
+    run_batches(jobs, args.batch_size, args.observations_per_gpu, draw)
+
+
+def main():
+    args = parse_args()
+    print(f"{COUNT} observations x {DRAWS} samples = {COUNT * DRAWS} at 512x512. "
+          f"Per GPU: {args.batch_size} chains, {args.observations_per_gpu} observations. "
+          f"Output: {args.output}", flush=True)
+    for rank in range(GPUS):
+        indices = range(rank, COUNT, GPUS)
+        print(f"GPU {rank}:", *(f"i{i:03d}" for i in indices), flush=True)
+        if args.dry_run:
+            for index in indices:
+                Posterior(args.output, index, observation(args.images, index))
+    if args.dry_run:
+        return
+
+    import torch
+    if torch.cuda.device_count() < GPUS:
+        raise SystemExit(f"Expected {GPUS} visible CUDA GPUs, found {torch.cuda.device_count()}.")
+    args.output.mkdir(parents=True, exist_ok=True)
+    torch.multiprocessing.spawn(worker, args=(args,), nprocs=GPUS)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,39 +1,22 @@
 import argparse
 from pathlib import Path
+import sys
 
 import numpy as np
 from PIL import Image
 import torch
 
-from src.forward import Inpainting
-from src.likelihood import glint_local
-from src.sampling import load_model, sample_posterior
-
-
-IMAGE = Path("../data/ground_truth_512x512/img_000.png")
-NOISE_STD = 0.1                 # RGB in [-1, 1]
-NOISE_SEED = 3000               # fixed for all four draws
-SAMPLE_SEED = 779289144         # one generator per draw, starting here
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from GLINT.src.forward import Inpainting
+from GLINT.src.likelihood import glint_local
+from GLINT.src.sa1b import IMAGES, KEEP, NOISE_SEED, NOISE_STD, SAMPLE_SEED, observation
+from GLINT.src.sampling import load_model, sample_posterior
 
 
 def load_observation():
     """Reproduce the 512 x 512 observation, including its original noise."""
-    here = Path(__file__).resolve().parent
-    roots = (Path.cwd(), here, here.parent / "inverse_evaluation/source")
-    path = next((root / IMAGE for root in roots if (root / IMAGE).is_file()), None)
-    if path is None:
-        raise FileNotFoundError(IMAGE)
-    with Image.open(path) as image:
-        if image.size != (512, 512):
-            raise ValueError("Expected a 512 x 512 image.")
-        x = np.array(image.convert("RGB"), dtype=np.float32).transpose(2, 0, 1) / 127.5 - 1.
-
-    keep = torch.ones((512, 512), dtype=torch.bool)
-    keep[188:288, 52:460] = False
-    rng = np.random.default_rng(NOISE_SEED)
-    noise = rng.standard_normal(x.shape).astype(np.float32)
-    noisy = torch.from_numpy(x + NOISE_STD * noise)
-    return noisy[:, keep].unsqueeze(0), keep   # [1, 3, 221344], [512, 512]
+    y = observation(IMAGES, 0)["y"]
+    return torch.from_numpy(y[:, KEEP]).unsqueeze(0), torch.from_numpy(KEEP)
 
 
 def save_rgb(path, rgb):
