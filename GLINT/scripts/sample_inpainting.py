@@ -48,7 +48,7 @@ def main():
     )
 
     images = result.images[0]   # [4, 3, 512, 512]
-    residual = (y.double() - forward.measure(images).double()) / NOISE_STD
+    residual = (y - forward.measure(images)) / NOISE_STD
     residual[result.flagged[0]] = torch.nan
     chi2 = residual.square().sum(dim=(1, 2))
     out.mkdir(parents=True, exist_ok=True)
@@ -63,7 +63,7 @@ def main():
         print(f"Sample {i+1}   seed {result.seeds[0, i]}   chi2/N {chi2[i]/y.numel():.6f}")
     np.savez(out / "results.npz", images=images.numpy(), latents=result.latents[0].numpy(),
              seeds=result.seeds[0].numpy(), flagged=result.flagged[0].numpy(),
-             observation=y.numpy(), keep=keep.numpy(), noise_std=NOISE_STD, noise_seed=NOISE_SEED,
+             observation=y.numpy(), keep=keep.numpy(), noise_std=np.float32(NOISE_STD), noise_seed=NOISE_SEED,
              residual=residual.numpy(), chi2=chi2.numpy(), chi2_per=(chi2/y.numel()).numpy())
 
 

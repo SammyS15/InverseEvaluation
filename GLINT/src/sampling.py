@@ -42,37 +42,32 @@ class Samples:
     flagged: Tensor  # [B, S] withheld rows are zeroed
 
 
-def _model_options(model, *, half):
+def _model_options(model):
     options = {
         "cache_dir": os.environ.get("HF_HUB_CACHE") or str(MODEL_CACHE),
         "use_safetensors": True,
     }
     if model == MODEL:
         options["revision"] = REVISION
-        if half:
-            options["variant"] = "fp16"
     return options
 
 
 def download_model():
-    """Cache the SD 1.5 GPU weights on a connected node without loading them."""
+    """Cache the standard float32 SD 1.5 weights without loading them."""
     from diffusers import StableDiffusionPipeline
 
-    return StableDiffusionPipeline.download(MODEL, **_model_options(MODEL, half=True))
+    return StableDiffusionPipeline.download(MODEL, **_model_options(MODEL))
 
 
 @torch.no_grad()
 def load_model(model=MODEL, *, device=None, offline=False):
-    """Load SD 1.5 once. This does not start sampling."""
+    """Load SD 1.5 in float32 on both CPU and CUDA."""
     from diffusers import StableDiffusionPipeline
 
     device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-    half = device.type == "cuda"
     pipe = StableDiffusionPipeline.from_pretrained(
-        model, torch_dtype=torch.float16 if half else torch.float32,
-        local_files_only=offline, **_model_options(model, half=half),
+        model, torch_dtype=torch.float32, local_files_only=offline, **_model_options(model),
     ).to(device)
-    pipe.vae.float()
     for module in (pipe.vae, pipe.unet, pipe.text_encoder):
         module.eval().requires_grad_(False)
     context, _ = pipe.encode_prompt([""], device, num_images_per_prompt=1,
@@ -140,7 +135,8 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
     y = torch.as_tensor(observation, device=device).detach()
     if y.ndim < 2 or not y.numel() or y.is_complex() or not torch.isfinite(y).all():
         raise ValueError("Expected finite real observations [B, *measurement].")
-    std = torch.as_tensor(noise_std, device=device, dtype=torch.float64)
+    y = y.float()
+    std = torch.as_tensor(noise_std, device=device, dtype=torch.float32)
     if not torch.isfinite(std).all() or (std <= 0).any():
         raise ValueError("noise_std must be positive and finite.")
     if std.numel() != 1:
@@ -165,7 +161,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
         timestep_spacing="linspace", steps_offset=0, clip_sample=False, thresholding=False,
     )
     scheduler.set_timesteps(steps)
-    alpha_bar = scheduler.alphas_cumprod.to(device)
+    alpha_bar = scheduler.alphas_cumprod.to(device=device, dtype=torch.float32)
     rng = [torch.Generator(device=device).manual_seed(i) for i in seeds.tolist()]
     x_t = randn_tensor((n, 4, 64, 64), generator=rng, device=device, dtype=torch.float32)
     z_j = fixed_nodes(x_t, K, node_seed, gaussian=likelihood is not glint_local)
