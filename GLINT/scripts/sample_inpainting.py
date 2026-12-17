@@ -1,4 +1,3 @@
-"""Draw four GLINT local samples from one masked, noisy observation of img_000."""
 import argparse
 from pathlib import Path
 
