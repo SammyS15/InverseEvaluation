@@ -9,7 +9,6 @@ if __package__:
 else:
     from likelihood import fixed_nodes, glint, glint_local, glint_vjp
 
-
 MODEL = "stable-diffusion-v1-5/stable-diffusion-v1-5"
 REVISION = "451f4fe16113bff5a5d2269ed5ad43b0592e9a14"
 
@@ -17,7 +16,7 @@ REVISION = "451f4fe16113bff5a5d2269ed5ad43b0592e9a14"
 @dataclass
 class Model:
     pipe: object
-    context: Tensor              # [1, 77, 768] empty SD conditioning
+    context: Tensor  # [1, 77, 768] empty SD conditioning
 
     def epsilon(self, x_t, t):
         """Differentiable epsilon prediction, including the path needed by glint_vjp."""
@@ -34,10 +33,10 @@ class Model:
 
 @dataclass
 class Samples:
-    images: Tensor               # [B, S, 3, 512, 512] in [-1, 1]
-    latents: Tensor              # [B, S, 4, 64, 64]
-    seeds: Tensor                # [B, S]
-    flagged: Tensor              # [B, S] withheld rows are zeroed
+    images: Tensor  # [B, S, 3, 512, 512] in [-1, 1]
+    latents: Tensor  # [B, S, 4, 64, 64]
+    seeds: Tensor  # [B, S]
+    flagged: Tensor  # [B, S] withheld rows are zeroed
 
 
 @torch.no_grad()
@@ -202,4 +201,4 @@ def sample_batches(model, forward, observations, noise_std, **kwargs):
     sizes = [len(y) for y in batches]
     result = sample_posterior(model, forward, torch.cat(batches), noise_std, **kwargs)
     return [Samples(*parts) for parts in zip(*(x.split(sizes) for x in
-            (result.images, result.latents, result.seeds, result.flagged)))]
+                                               (result.images, result.latents, result.seeds, result.flagged)))]
