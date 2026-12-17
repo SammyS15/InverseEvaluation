@@ -7,9 +7,13 @@ import torch
 from torch import Tensor
 
 if __package__:
+    from .fitted_likelihood import glint_fitted
     from .likelihood import fixed_nodes, glint, glint_local, glint_vjp
+    from .quadratic_likelihood import glint_quadratic
 else:
+    from fitted_likelihood import glint_fitted
     from likelihood import fixed_nodes, glint, glint_local, glint_vjp
+    from quadratic_likelihood import glint_quadratic
 
 MODEL = "stable-diffusion-v1-5/stable-diffusion-v1-5"
 REVISION = "451f4fe16113bff5a5d2269ed5ad43b0592e9a14"
@@ -82,12 +86,12 @@ def _norm(x):
 @torch.no_grad()
 def posterior_epsilon(x_t, forward, observation, noise_std, offsets, *, weights=None,
                       chunksize=2, likelihood=glint_local, s_theta, t, alpha_t, sigma_t,
-                      score_cap=.85):
+                      score_cap=.85, **fit_options):
     """Return the guided DDPM epsilon and the unmodified likelihood result.
 
     s_theta predicts epsilon. For glint and glint_local use the Gaussian
     moment rule with C_t = sigma_t^2 I. glint_vjp already returns g_t.
-    The optional cap only shortens a score, independently for each row.
+    glint_fitted applies its own cap during the VJP phase only.
     """
     eps = None
 
@@ -99,9 +103,9 @@ def posterior_epsilon(x_t, forward, observation, noise_std, offsets, *, weights=
 
     ll = likelihood(x_t, forward, observation, noise_std, offsets,
                     weights=weights, chunksize=chunksize, s_theta=predict, t=t,
-                    alpha_t=alpha_t, sigma_t=sigma_t, prediction="epsilon")
+                    alpha_t=alpha_t, sigma_t=sigma_t, prediction="epsilon", **fit_options)
     g_t = ll.g_t if ll.g_t is not None else alpha_t * ll.b_t
-    if score_cap is not None:
+    if score_cap is not None and likelihood is not glint_fitted:
         if not math.isfinite(score_cap) or score_cap <= 0:
             raise ValueError("Use a positive score_cap or None.")
         limit = score_cap * _norm(eps / sigma_t)
@@ -109,10 +113,24 @@ def posterior_epsilon(x_t, forward, observation, noise_std, offsets, *, weights=
     return eps - sigma_t * g_t, ll
 
 
+def quadratic_ddpm_step(x_t, ll, alpha_bar_t, alpha_bar_s, noise):
+    """Integrate the DDPM bridge over the fitted clean-latent distribution.
+
+    s is the next (less noisy) point on the actual inference grid. At the
+    terminal transition alpha_bar_s = 1, so the draw still has variance S_t.
+    """
+    ratio = alpha_bar_t / alpha_bar_s
+    A = ratio.sqrt() * (1 - alpha_bar_s) / (1 - alpha_bar_t)
+    B = alpha_bar_s.sqrt() * (1 - ratio) / (1 - alpha_bar_t)
+    V = (1 - alpha_bar_s) * (1 - ratio) / (1 - alpha_bar_t)
+    return A * x_t + B * ll.mu_t + (V + B.square() * ll.S_t).sqrt() * noise
+
+
 @torch.no_grad()
 def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint_local,
                      draws=1, batch_size=None, steps=300, seed=7, K=16, node_seed=9251,
-                     weights=None, chunksize=2, score_cap=.85, on_step=None):
+                     weights=None, chunksize=2, score_cap=.85, on_step=None,
+                     initializer=None, coverage=None):
     """Draw S=draws samples for each of B observations. Return CPU tensors.
 
     forward maps a batch of clean latents to measurements, as in likelihood.py.
@@ -122,16 +140,29 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
     Each chain has its own DDPM generator, seeded by seed + b*S + s.
     Alternatively pass one starting seed per observation for independent batches.
     If provided, on_step(completed, total) runs after each successful DDPM step.
+
+    glint_quadratic and glint_fitted require scalar noise_std and use no
+    integration nodes. Optional initializer(m_t, y) proposes the first fit for
+    a slice of chains. coverage is a shared spatial weight for subsequent fits.
+    Only glint_quadratic uses the conditional covariance in the DDPM bridge.
+    glint_fitted uses the standard scheduler and its own 300-step guidance rules.
     """
     from diffusers import DDPMScheduler
     from diffusers.utils.torch_utils import randn_tensor
 
     if torch.is_inference_mode_enabled():
         raise RuntimeError("GLINT needs autograd. Leave torch.inference_mode().")
-    if likelihood not in (glint, glint_local, glint_vjp):
-        raise ValueError("Pass glint, glint_local or glint_vjp from likelihood.py.")
+    if likelihood not in (glint, glint_local, glint_vjp, glint_quadratic, glint_fitted):
+        raise ValueError("Pass glint, glint_local, glint_vjp, glint_quadratic or glint_fitted.")
+    quadratic = likelihood is glint_quadratic
+    fitted = likelihood is glint_fitted
+    uses_fit = quadratic or fitted
+    if uses_fit and weights is not None:
+        raise ValueError("Quadratic and fitted GLINT do not use node weights.")
     if not isinstance(draws, int) or draws < 1 or not isinstance(steps, int) or not 2 <= steps <= 1000:
         raise ValueError("Use positive draws and 2 to 1000 DDPM steps.")
+    if fitted and steps > 300:
+        raise ValueError("glint_fitted supports at most 300 steps.")
     device = model.context.device
     y = torch.as_tensor(observation, device=device).detach()
     if y.ndim < 2 or not y.numel() or y.is_complex() or not torch.isfinite(y).all():
@@ -139,10 +170,13 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
     std = torch.as_tensor(noise_std, device=device, dtype=torch.float64)
     if not torch.isfinite(std).all() or (std <= 0).any():
         raise ValueError("noise_std must be positive and finite.")
-    if std.numel() != 1:
+    per_observation_std = std.numel() != 1
+    if per_observation_std:
+        if uses_fit:
+            raise ValueError("Quadratic and fitted GLINT require a scalar noise_std.")
         std = torch.broadcast_to(std, y.shape)
     else:
-        std = std.reshape(())
+        std = std.item() if uses_fit else std.reshape(())
     B, S = len(y), draws
     n = B * S
     batch_size = n if batch_size is None else batch_size
@@ -161,27 +195,56 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
         timestep_spacing="linspace", steps_offset=0, clip_sample=False, thresholding=False,
     )
     scheduler.set_timesteps(steps)
-    alpha_bar = scheduler.alphas_cumprod.to(device)
+    times = scheduler.timesteps.to(device)
+    alpha_bar = scheduler.alphas_cumprod.to(device)[times]
     rng = [torch.Generator(device=device).manual_seed(i) for i in seeds.tolist()]
     x_t = randn_tensor((n, 4, 64, 64), generator=rng, device=device, dtype=torch.float32)
-    z_j = fixed_nodes(x_t, K, node_seed, gaussian=likelihood is not glint_local)
     rows = torch.arange(B, device=device).repeat_interleave(S)
+    if uses_fit:
+        # The same slice owns the same chains at every step of this call.
+        caches = {}
+    else:
+        z_j = fixed_nodes(x_t, K, node_seed, gaussian=likelihood is not glint_local)
+    if quadratic:
+        alpha_bar = torch.cat((alpha_bar, alpha_bar.new_ones(1)))
 
     for step, tc in enumerate(scheduler.timesteps, start=1):
-        t = tc.to(device)
-        alpha_t, sigma_t = alpha_bar[t].sqrt(), (1 - alpha_bar[t]).sqrt()
-        offsets = sigma_t * z_j
-        guided = torch.empty_like(x_t)
+        t, ab_t = times[step - 1], alpha_bar[step - 1]
+        c_t = 1 - ab_t
+        alpha_t, sigma_t = ab_t.sqrt(), c_t.sqrt()
+        offsets = None if uses_fit else sigma_t * z_j
+        update = torch.empty_like(x_t)
+        if quadratic:
+            noise = randn_tensor(x_t.shape, generator=rng, device=device, dtype=x_t.dtype)
         for start in range(0, n, batch_size):
             part = slice(start, start + batch_size)
             i = rows[part]
-            guided[part], _ = posterior_epsilon(
-                x_t[part], forward, y[i], std[i] if std.ndim else std, offsets,
-                weights=weights, chunksize=chunksize, likelihood=likelihood,
-                s_theta=model.epsilon, t=t, alpha_t=alpha_t, sigma_t=sigma_t,
-                score_cap=score_cap,
-            )
-        x_t = scheduler.step(guided, tc, x_t, generator=rng, return_dict=False)[0]
+            measurements = y[i]
+            fit_options = {}
+            if uses_fit:
+                fit_options.update(n=step, cache=caches.get(start), coverage=coverage)
+                if step == 1 and initializer is not None:
+                    fit_options["initializer"] = lambda m, data=measurements: initializer(m, data)
+                if fitted:
+                    fit_options["c_t"] = c_t
+            if quadratic:
+                ll = likelihood(
+                    x_t[part], forward, measurements, std, s_theta=model.epsilon,
+                    t=t, alpha_t=alpha_t, sigma_t=sigma_t, prediction="epsilon",
+                    **fit_options,
+                )
+                update[part] = quadratic_ddpm_step(x_t[part], ll, ab_t, alpha_bar[step], noise[part])
+            else:
+                row_std = std[i] if per_observation_std else std
+                update[part], ll = posterior_epsilon(
+                    x_t[part], forward, measurements, row_std, offsets,
+                    weights=weights, chunksize=chunksize, likelihood=likelihood,
+                    s_theta=model.epsilon, t=t, alpha_t=alpha_t, sigma_t=sigma_t,
+                    score_cap=score_cap, **fit_options,
+                )
+            if uses_fit:
+                caches[start] = ll.cache
+        x_t = update if quadratic else scheduler.step(update, tc, x_t, generator=rng, return_dict=False)[0]
         if not torch.isfinite(x_t).all():
             raise FloatingPointError(f"Nonfinite DDPM state at t={int(tc)}.")
         if on_step is not None:

@@ -6,7 +6,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from GLINT.src.sa1b import IMAGES, KEEP, NOISE_STD, OUTPUT, SAMPLE_SEED, observation
+from GLINT.src.sa1b import IMAGES, KEEP, NOISE_STD, RESULTS, SAMPLE_SEED, observation
 
 
 GPUS = 4
@@ -15,22 +15,30 @@ DRAWS = 64
 MAX_ATTEMPTS = 2 * DRAWS  # Reserve disjoint seeds for any withheld draws.
 STEPS = 300
 PROBES = 16
+METHODS = ("glint_local", "glint_quadratic", "glint_fitted")
 
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--method", choices=(*METHODS, "fitted_likelihood"), default="glint_local",
+                        help="Posterior sampler (default glint_local). fitted_likelihood selects glint_fitted.")
     parser.add_argument("--batch-size", type=int, default=2,
                         help="Maximum total parallel chains per GPU (default 2).")
     parser.add_argument("--observations-per-gpu", type=int, choices=range(1, COUNT // GPUS + 1),
                         default=1, help="Observations sharing each GPU batch (default 1).")
     parser.add_argument("--chunksize", type=int, default=1, choices=range(1, PROBES + 1),
-                        help="GLINT probes evaluated together per chain (default 1).")
+                        help="Probes evaluated together per chain for glint_local only (default 1).")
     parser.add_argument("--images", type=Path, default=IMAGES, help="Input directory with img_NNN.png.")
-    parser.add_argument("--output", type=Path, default=OUTPUT,
-                        help="HFLT_Metrics folder (default GLINT/results/glint_local).")
+    parser.add_argument("--output", type=Path, help="HFLT_Metrics folder (default GLINT/results/<method>).")
     parser.add_argument("--offline", action="store_true", help="Use cached SD 1.5 weights only.")
     parser.add_argument("--dry-run", action="store_true", help="Check inputs and assignments without GPUs or writes.")
     args = parser.parse_args()
+    if args.method == "fitted_likelihood":
+        args.method = "glint_fitted"
+    args.output = args.output or RESULTS / args.method
+    for other in METHODS:
+        if other != args.method and args.output.resolve() == (RESULTS / other).resolve():
+            parser.error(f"Choose a separate output directory from {other}.")
     if args.batch_size < args.observations_per_gpu:
         parser.error("--batch-size must allow at least one chain per concurrent observation")
     return args
@@ -100,8 +108,10 @@ def run_batches(jobs, batch_size, observations_per_gpu, draw, report=print):
 
 def worker(rank, args, counts):
     import torch
-    from GLINT.src.forward import Inpainting
+    from GLINT.src.fitted_likelihood import glint_fitted
+    from GLINT.src.forward import Inpainting, fitted_inpainting, quadratic_inpainting
     from GLINT.src.likelihood import glint_local
+    from GLINT.src.quadratic_likelihood import glint_quadratic
     from GLINT.src.sampling import load_model, sample_posterior
 
     torch.cuda.set_device(rank)
@@ -121,7 +131,17 @@ def worker(rank, args, counts):
         return
     report("Loading SD 1.5")
     model = load_model(device=f"cuda:{rank}", offline=args.offline)
-    forward = Inpainting(model.decode, torch.from_numpy(KEEP)).to(model.context.device)
+    keep = torch.from_numpy(KEEP).to(model.context.device)
+    quadratic = args.method == "glint_quadratic"
+    if quadratic:
+        forward, initializer, coverage = quadratic_inpainting(model, keep)
+        options = dict(likelihood=glint_quadratic, initializer=initializer, coverage=coverage)
+    elif args.method == "glint_fitted":
+        forward, initializer, coverage = fitted_inpainting(model, keep)
+        options = dict(likelihood=glint_fitted, initializer=initializer, coverage=coverage)
+    else:
+        forward = Inpainting(model.decode, keep)
+        options = dict(likelihood=glint_local, K=PROBES, chunksize=args.chunksize)
 
     def draw(y, seeds):
         started = time.monotonic()
@@ -132,10 +152,12 @@ def worker(rank, args, counts):
                 remaining = elapsed * (total - step) / step
                 report(f"DDPM {step}/{total} | {elapsed:.0f}s elapsed | ~{remaining:.0f}s left in denoising")
 
+        # The quadratic reference fits RGB in unit coordinates, without clipping noise.
+        if quadratic:
+            y = 0.5 * y + 0.5
         result = sample_posterior(
-            model, forward, y, NOISE_STD, likelihood=glint_local, draws=1,
-            batch_size=args.batch_size, steps=STEPS, seed=seeds, K=PROBES, chunksize=args.chunksize,
-            on_step=on_step,
+            model, forward, y, NOISE_STD / 2 if quadratic else NOISE_STD, draws=1,
+            batch_size=args.batch_size, steps=STEPS, seed=seeds, on_step=on_step, **options,
         )
         return result.images[:, 0].numpy(), result.flagged[:, 0].numpy()
 
@@ -144,7 +166,7 @@ def worker(rank, args, counts):
 
 def main():
     args = parse_args()
-    print(f"{COUNT} observations x {DRAWS} samples = {COUNT * DRAWS} at 512x512. "
+    print(f"{args.method}: {COUNT} observations x {DRAWS} samples = {COUNT * DRAWS} at 512x512. "
           f"Per GPU: {args.batch_size} chains, {args.observations_per_gpu} observations. "
           f"Output: {args.output}", flush=True)
     for rank in range(GPUS):

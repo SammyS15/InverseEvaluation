@@ -6,7 +6,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = ROOT / "data" / "ground_truth_512x512"
-OUTPUT = ROOT / "GLINT" / "results" / "glint_local"
+RESULTS = ROOT / "GLINT" / "results"
 NOISE_STD = 0.1
 NOISE_SEED = 3000
 SAMPLE_SEED = 779289144
