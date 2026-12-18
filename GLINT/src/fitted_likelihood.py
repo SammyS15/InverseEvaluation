@@ -177,12 +177,12 @@ def _log_integral(cache, m_t, c_t):
 def glint_fitted(x_t, forward, observation, noise_std, offsets=None, *,
                  weights=None, chunksize=2, s_theta, t, alpha_t, sigma_t,
                  prediction="score", n=1, cache=None, initializer=None,
-                 coverage=None, c_t=None):
-    """Fitted-mode GLINT with the original 300-call refresh and guidance rules.
+                 coverage=None, c_t=None, vjp_steps=210):
+    """Fitted-mode GLINT with the original 300-call refresh schedule.
 
     x_t is float32/64 BCHW. forward acts on one clean latent at a time and
     returns predictions in the same units as observation. Use a differentiable
-    s_theta(x_t, t) for the denoiser VJP through call 210. For the original
+    s_theta(x_t, t) for the denoiser VJP on calls 1 through vjp_steps. For the original
     DDPM arithmetic pass c_t=1-alpha_bar_t, sigma_t=sqrt(c_t) and
     alpha_t=sqrt(alpha_bar_t). The default is c_t=sigma_t**2.
 
@@ -191,7 +191,8 @@ def glint_fitted(x_t, forward, observation, noise_std, offsets=None, *,
     Leave offsets and weights at None. chunksize is accepted for compatibility.
 
     mu_t is the fitted or transported mode. b_t=(mu_t-m_t)/c_t. g_t includes
-    the original VJP cap, followed by moment guidance after step 210.
+    the original VJP cap, followed by uncapped moment guidance. Set vjp_steps
+    to 0 for moment only, 300 for VJP only, or 210 for the original split.
     log_prob is the integral of the frozen local surrogate, an additional
     diagnostic. The original method uses the mode shift for guidance.
     """
@@ -203,6 +204,8 @@ def glint_fitted(x_t, forward, observation, noise_std, offsets=None, *,
         raise ValueError("Expected a nonempty float32 or float64 BCHW tensor.")
     if not isinstance(n, int) or not 1 <= n <= 300 or (n == 1) != (cache is None):
         raise ValueError("Use n=1,...,300 and supply a preceding cache when n > 1.")
+    if type(vjp_steps) is not int or not 0 <= vjp_steps <= 300:
+        raise ValueError("vjp_steps must be an integer from 0 to 300.")
     if cache is not None and (cache.a.shape != x_t.shape or cache.a.device != x_t.device
                               or cache.a.dtype != x_t.dtype):
         raise ValueError("Cache and latent must agree in shape, device and dtype.")
@@ -211,7 +214,7 @@ def glint_fitted(x_t, forward, observation, noise_std, offsets=None, *,
         raise ValueError("Use a positive finite scalar noise_std.")
     alpha_t, sigma_t = _coefficient(x_t, alpha_t), _coefficient(x_t, sigma_t)
     c_t = sigma_t.square() if c_t is None else _coefficient(x_t, c_t)
-    use_vjp = n <= 210
+    use_vjp = n <= vjp_steps
     with torch.set_grad_enabled(use_vjp):
         x = x_t.detach().requires_grad_(use_vjp)
         mean, eps = _mean_and_epsilon(x, s_theta, t, alpha_t, sigma_t, prediction)

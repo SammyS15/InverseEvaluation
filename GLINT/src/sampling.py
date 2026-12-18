@@ -130,7 +130,7 @@ def quadratic_ddpm_step(x_t, ll, alpha_bar_t, alpha_bar_s, noise):
 def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint_local,
                      draws=1, batch_size=None, steps=300, seed=7, K=16, node_seed=9251,
                      weights=None, chunksize=2, score_cap=.85, on_step=None,
-                     initializer=None, coverage=None):
+                     initializer=None, coverage=None, vjp_steps=None):
     """Draw S=draws samples for each of B observations. Return CPU tensors.
 
     forward maps a batch of clean latents to measurements, as in likelihood.py.
@@ -145,7 +145,8 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
     integration nodes. Optional initializer(m_t, y) proposes the first fit for
     a slice of chains. coverage is a shared spatial weight for subsequent fits.
     Only glint_quadratic uses the conditional covariance in the DDPM bridge.
-    glint_fitted uses the standard scheduler and its own 300-step guidance rules.
+    glint_fitted uses the standard scheduler with VJP for the first vjp_steps
+    denoising calls (default 210), then moment guidance for the remaining calls.
     """
     from diffusers import DDPMScheduler
     from diffusers.utils.torch_utils import randn_tensor
@@ -163,6 +164,11 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
         raise ValueError("Use positive draws and 2 to 1000 DDPM steps.")
     if fitted and steps > 300:
         raise ValueError("glint_fitted supports at most 300 steps.")
+    if vjp_steps is not None:
+        if not fitted:
+            raise ValueError("vjp_steps is only supported by glint_fitted.")
+        if type(vjp_steps) is not int or not 0 <= vjp_steps <= steps:
+            raise ValueError("vjp_steps must be an integer between 0 and steps.")
     device = model.context.device
     y = torch.as_tensor(observation, device=device).detach()
     if y.ndim < 2 or not y.numel() or y.is_complex() or not torch.isfinite(y).all():
@@ -227,6 +233,8 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
                     fit_options["initializer"] = lambda m, data=measurements: initializer(m, data)
                 if fitted:
                     fit_options["c_t"] = c_t
+                    if vjp_steps is not None:
+                        fit_options["vjp_steps"] = vjp_steps
             if quadratic:
                 ll = likelihood(
                     x_t[part], forward, measurements, std, s_theta=model.epsilon,

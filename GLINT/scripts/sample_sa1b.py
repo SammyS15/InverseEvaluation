@@ -22,6 +22,9 @@ def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--method", choices=(*METHODS, "fitted_likelihood"), default="glint_local",
                         help="Posterior sampler (default glint_local). fitted_likelihood selects glint_fitted.")
+    parser.add_argument("--vjp-steps", type=int, metavar="N",
+                        help="Use VJP for the first N of 300 fitted steps, then moment guidance "
+                             "(default 210). Explicit N selects a separate results folder.")
     parser.add_argument("--batch-size", type=int, default=2,
                         help="Maximum total parallel chains per GPU (default 2).")
     parser.add_argument("--observations-per-gpu", type=int, choices=range(1, COUNT // GPUS + 1),
@@ -29,16 +32,26 @@ def parse_args():
     parser.add_argument("--chunksize", type=int, default=1, choices=range(1, PROBES + 1),
                         help="Probes evaluated together per chain for glint_local only (default 1).")
     parser.add_argument("--images", type=Path, default=IMAGES, help="Input directory with img_NNN.png.")
-    parser.add_argument("--output", type=Path, help="HFLT_Metrics folder (default GLINT/results/<method>).")
+    parser.add_argument("--output", type=Path,
+                        help="HFLT_Metrics folder (default GLINT/results/<method>). With --vjp-steps, "
+                             "the parent folder for glint_fitted_vjp_NNN (default GLINT/results).")
     parser.add_argument("--offline", action="store_true", help="Use cached SD 1.5 weights only.")
     parser.add_argument("--dry-run", action="store_true", help="Check inputs and assignments without GPUs or writes.")
     args = parser.parse_args()
     if args.method == "fitted_likelihood":
         args.method = "glint_fitted"
-    args.output = args.output or RESULTS / args.method
-    for other in METHODS:
-        if other != args.method and args.output.resolve() == (RESULTS / other).resolve():
-            parser.error(f"Choose a separate output directory from {other}.")
+    if args.vjp_steps is not None:
+        if args.method != "glint_fitted":
+            parser.error("--vjp-steps requires --method glint_fitted or fitted_likelihood")
+        if not 0 <= args.vjp_steps <= STEPS:
+            parser.error(f"--vjp-steps must be between 0 and {STEPS}")
+        args.output = (args.output or RESULTS) / f"glint_fitted_vjp_{args.vjp_steps:03d}"
+    else:
+        args.output = args.output or RESULTS / args.method
+        output = args.output.resolve()
+        if output.parent == RESULTS.resolve() and output.name != args.method and (
+                output.name in METHODS or output.name.startswith("glint_fitted_vjp_")):
+            parser.error(f"Choose a separate output directory from {output.name}.")
     if args.batch_size < args.observations_per_gpu:
         parser.error("--batch-size must allow at least one chain per concurrent observation")
     return args
@@ -138,7 +151,8 @@ def worker(rank, args, counts):
         options = dict(likelihood=glint_quadratic, initializer=initializer, coverage=coverage)
     elif args.method == "glint_fitted":
         forward, initializer, coverage = fitted_inpainting(model, keep)
-        options = dict(likelihood=glint_fitted, initializer=initializer, coverage=coverage)
+        options = dict(likelihood=glint_fitted, initializer=initializer, coverage=coverage,
+                       vjp_steps=args.vjp_steps)
     else:
         forward = Inpainting(model.decode, keep)
         options = dict(likelihood=glint_local, K=PROBES, chunksize=args.chunksize)
@@ -166,6 +180,9 @@ def worker(rank, args, counts):
 
 def main():
     args = parse_args()
+    if args.vjp_steps is not None:
+        print(f"Guidance: {args.vjp_steps} VJP steps followed by {STEPS - args.vjp_steps} moment steps.",
+              flush=True)
     print(f"{args.method}: {COUNT} observations x {DRAWS} samples = {COUNT * DRAWS} at 512x512. "
           f"Per GPU: {args.batch_size} chains, {args.observations_per_gpu} observations. "
           f"Output: {args.output}", flush=True)

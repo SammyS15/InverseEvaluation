@@ -68,6 +68,31 @@ A method with no files is skipped with a warning. Methods in one comparison are 
 
 New gradient descent results from `NSPS/optimizers/run_local.py` are copied into `data/` by the same script. It looks in `results/optimizers/gd`; set `GD=folder` to read another place.
 
+## Compare NSPS with both GLINT runs
+
+From the project root, run
+
+```bash
+python scripts/evaluate_glint.py --compare
+```
+
+This reads NSPS from `data/sa1b16_256x256_sigma0.1/` and the two GLINT runs from
+`GLINT/results/glint_quadratic/` and `GLINT/results/glint_fitted/`. The GLINT
+references come from `data/ground_truth_512x512/`. The script verifies them
+against the truths and masks in the archives.
+
+Open `results/glint_vs_nsps/plots/overview.png` for the first draw of all 16 images.
+The `samples/` and `grids/` folders next to it show ten draws per image by default.
+Use `--show-draws N` to change that count. Missing NSPS images and individual missing
+draws stay white. Each residual uses the truth, observation and mask at the method's
+own resolution.
+
+The comparison reuses `results/metrics.csv` for NSPS and the saved
+`results/<method>/mira/mira.json` and `results/<method>/psnr/psnr.json` for GLINT.
+The chart labels the image counts and resolutions because the scores cover different
+experiments. Use `--only plots` to skip the scores or `--only metrics` to regenerate
+just the summary and metric chart.
+
 ## Status
 
 TBD
