@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 import numpy as np
 
@@ -92,7 +93,13 @@ def plot_batch(output, references, samples, filename, *, grids=True):
         if grids:
             ref.update(mask=KEEP, config=json.dumps({"sigma": NOISE_STD}))
             plot_grid(name, ref, {LABEL: {0: sample}}, output, n_samples=1)
-    return plot_overview(previews, {LABEL: KEEP.shape[0]}, output, filename=filename)
+    # plot_overview always writes plots/overview.png. Render privately so
+    # concurrent GPUs never overwrite each other or expose a partial PNG.
+    target = output / "plots" / filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=output) as staging:
+        path = plot_overview(previews, {LABEL: KEEP.shape[0]}, staging)
+        return path.replace(target)
 
 
 def worker(rank, args):
