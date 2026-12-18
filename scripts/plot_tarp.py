@@ -1,16 +1,20 @@
 """Full-image TARP coverage for the fitted GLINT VJP sweep.
 
-Run from the project root: python scripts/plot_tarp.py
-Uses the Euclidean random-reference test of Lemos et al. (2023),
-https://proceedings.mlr.press/v202/lemos23a.html. No model or GPU is needed.
+Install with python -m pip install tarp==0.1.1 deprecation tqdm
+Run from the project root with python scripts/plot_tarp.py --out results/tarp_package
+Uses Lemos et al. (2023) https://proceedings.mlr.press/v202/lemos23a.html.
+TARP holds a full method and its temporary arrays in CPU memory.
 """
 import argparse
 import csv
 import json
+from importlib.metadata import version
 from pathlib import Path
 
 import matplotlib
 import numpy as np
+import tarp
+from tqdm import tqdm
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -20,71 +24,51 @@ SUFFIXES = ("000", "001", "075", "150", "255", "300")
 COLORS = ("#2459a8", "#d97706", "#08856c", "#9147ab", "#c44257", "#497b91")
 
 
-def normalizers(truths, bootstrap_ids):
-    """Row zero uses all truths. Subsequent rows refit the ranges on resampled images."""
-    low = np.empty((len(bootstrap_ids) + 1, truths.shape[1]), dtype=np.float32)
-    span = np.empty_like(low)
-    for i in range(len(low)):
-        x = truths if i == 0 else truths[np.unique(bootstrap_ids[i - 1])]
-        low[i] = x.min(axis=0)
-        span[i] = x.max(axis=0) - low[i] + 1e-8
-    return low, span
-
-
-def ranks(samples, truth, low, span, rows, rng, block=16384):
-    """Count draws closer than the truth to each independent uniform reference.
-
-    For normalized draw s, truth t and reference r, compare
-    ||s-r||² - ||t-r||² = ||s-t||² + 2 (s-t)·(t-r).
-    Accumulate over pixel blocks without a references x draws x pixels tensor.
-    """
-    diff = np.zeros((len(samples), len(rows)), dtype=np.float64)
-    for start in range(0, truth.size, block):
-        pixels = slice(start, start + block)
-        t = truth[pixels].astype(np.float64)
-        delta = samples[:, pixels].astype(np.float64) - t
-        inv = 1.0 / span[rows, pixels].astype(np.float64)
-        refs = rng.random(inv.shape)
-        centered = (t - low[rows, pixels]) * inv - refs
-        diff += (delta * delta) @ (inv * inv).T
-        diff += 2 * (delta @ (centered * inv).T)
-    return (diff < 0).sum(axis=0)
-
-
-def coverage(rank, draws):
-    # A truth among S exchangeable draws has S+1 equally likely rank positions.
-    edges = np.arange(draws + 2)
-    return (rank[:, :, None] < edges).mean(axis=1)
-
-
-def evaluate(folder, names, truths, shape, low, span, ids, runs, seed, expected_draws):
-    n = len(names)
-    mc = np.empty((runs, n), dtype=np.int32)
-    boot = np.empty_like(ids)
+def load_samples(folder, names, truths, shape, draws):
+    """Return all draws for one method in TARP's (draw, fiducial, pixel) order."""
+    samples = np.empty((draws, len(names), truths.shape[1]), dtype=np.float32)
     for i, name in enumerate(names):
         path = folder / name
-        print(f"  {i+1}/{n}  {name}", flush=True)
         with np.load(path, allow_pickle=False) as archive:
             truth = archive["x_true"]
             if truth.shape != shape or not np.array_equal(truth.ravel(), truths[i]):
                 raise ValueError(f"{path}: different ground truth")
-            samples = archive["samples"]
-        if samples.shape != (expected_draws, *shape):
-            raise ValueError(f"{path}: unexpected shape {samples.shape}")
-        if not np.isfinite(samples).all() or samples.min() < 0 or samples.max() > 1:
+            values = archive["samples"]
+        if values.shape != (draws, *shape):
+            raise ValueError(f"{path}: unexpected shape {values.shape}")
+        if not np.isfinite(values).all() or values.min() < 0 or values.max() > 1:
             raise ValueError(f"{path}: expected finite samples on [0, 1]")
         # Match HFLT_Metrics MIRA's nearest-8-bit preprocessing of the draws.
-        samples = samples.reshape(len(samples), -1).astype(np.float32, copy=False)
-        samples *= 255
-        np.rint(samples, out=samples)
-        samples /= 255
-        # Each resampled occurrence gets a new reference, even for duplicate IDs.
-        b, j = np.nonzero(ids == i)
-        rows = np.concatenate((np.zeros(runs, dtype=int), b + 1))
-        rng = np.random.default_rng([seed, i, 1])
-        rank = ranks(samples, truths[i], low, span, rows, rng)
-        mc[:, i], boot[b, j] = rank[:runs], rank[runs:]
-        del samples
+        target = samples[:, i, :]
+        np.multiply(values.reshape(draws, -1), 255, out=target)
+        np.rint(target, out=target)
+        target /= 255
+        del values
+    return samples
+
+
+def evaluate(samples, truths, levels, ids, seeds):
+    """Compute each original or resampled curve with the published TARP package."""
+    def curve(draws, theta, seed):
+        # tarp 0.1.1 passes num_alpha_bins to np.histogram. Explicit edges keep
+        # every run on [0, 1] even when its observed ranks span a smaller range.
+        ecp, alpha = tarp.get_tarp_coverage(
+            samples=draws, theta=theta, references="random", metric="euclidean",
+            num_alpha_bins=levels, norm=True, bootstrap=False, seed=int(seed),
+        )
+        if not np.array_equal(alpha, levels) or not np.isfinite(ecp).all():
+            raise ValueError("TARP returned an unexpected credibility grid or nonfinite coverage")
+        return ecp
+
+    runs = len(seeds) - len(ids)
+    mc = np.empty((runs, len(levels)))
+    boot = np.empty((len(ids), len(levels)))
+    for i in tqdm(range(runs), desc="TARP runs"):
+        mc[i] = curve(samples, truths, seeds[i])
+    # The PyPI 0.1.1 bootstrap mutates its inputs and resets the RNG each
+    # iteration. Resample pairs from the original arrays with a fresh seed.
+    for i, idx in enumerate(tqdm(ids, desc="TARP bootstraps")):
+        boot[i] = curve(samples[:, idx, :], truths[idx], seeds[runs + i])
     return mc, boot
 
 
@@ -132,28 +116,36 @@ def run(data, out, runs, bootstrap, seed):
         raise ValueError("Need at least two draws per image and finite unit-range truths")
     n = len(names)
     ids = np.random.default_rng(seed).integers(0, n, size=(bootstrap, n))
-    low, span = normalizers(truths, ids)
+    # Reuse the same reference seeds and image selections for every method.
+    seeds = np.arange(seed, seed + runs + bootstrap, dtype=np.uint32)
+    # One bin for each possible rank including both endpoints.
     levels = np.linspace(0, 1, draws + 2)
     description = f"{n} images × {draws} draws  ·  {runs} random references per image"
     note = f"Shading shows pointwise 95% intervals from {bootstrap} image bootstraps."
     print(description, flush=True)
-    if np.any(span <= 1e-8):
-        print("Warning: some pixels have zero range across truths in at least one resample.", flush=True)
+    if np.any(np.ptp(truths, axis=0) == 0):
+        print("Warning: constant pixels across truths may dominate normalized distances.", flush=True)
     comparison = out / "glint_fitted_vjp_comparison"
     panels, axes = plt.subplots(2, 3, figsize=(12, 8.6), sharex=True, sharey=True)
     overlay, ax = plt.subplots(figsize=(7, 6))
     draw_axes(ax)
     for folder, suffix, color, panel in zip(folders, SUFFIXES, COLORS, axes.flat):
         print(folder.name, flush=True)
-        mc, boot = evaluate(folder, names, truths, shape, low, span, ids, runs, seed, draws)
-        mean = coverage(mc, draws).mean(axis=0)
-        lo, hi = np.quantile(coverage(boot, draws), [0.025, 0.975], axis=0)
+        samples = load_samples(folder, names, truths, shape, draws)
+        mc, boot = evaluate(samples, truths, levels, ids, seeds)
+        del samples
+        mean = mc.mean(axis=0)
+        lo, hi = np.quantile(boot, [0.025, 0.975], axis=0)
         curve = (levels, mean, lo, hi)
         dest = out / folder.name
         raw = dest / "tarp"
         raw.mkdir(parents=True, exist_ok=True)
-        np.savez(raw / "ranks.npz", ranks=mc, bootstrap_ranks=boot, image_indices=ids, filenames=names)
-        meta = dict(fiducials=n, samples=draws, num_runs=runs, bootstrap=bootstrap, seed=seed, norm=True,
+        np.savez(raw / "curves.npz", alpha=levels, ecp=mc, bootstrap_ecp=boot,
+                 image_indices=ids, filenames=names, run_seeds=seeds[:runs], bootstrap_seeds=seeds[runs:])
+        meta = dict(evaluator="tarp.get_tarp_coverage", tarp_version=version("tarp"),
+                    fiducials=n, samples=draws, num_runs=runs, bootstrap=bootstrap, seed=seed, norm=True,
+                    references="random", bins=draws + 1, sample_preprocessing="nearest 8-bit on [0,1]",
+                    resampling="paired fiducials with replacement, one new TARP run per resample",
                     distance="euclidean", region="full", interval="pointwise 95% bootstrap percentile")
         (raw / "settings.json").write_text(json.dumps(meta, indent=2) + "\n")
         with (raw / "coverage.csv").open("w", newline="") as f:
@@ -195,4 +187,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.num_runs < 1 or args.bootstrap < 2 or args.seed < 0:
         parser.error("Use at least one run, two bootstrap replicates and a nonnegative seed")
+    if args.seed + args.num_runs + args.bootstrap > 2**32:
+        parser.error("TARP reference seeds must fit in 32 bits")
     run(args.data, args.out, args.num_runs, args.bootstrap, args.seed)
