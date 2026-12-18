@@ -46,7 +46,8 @@ def plot_grids(methods=("NSPS", "GLINT"), out=OUT, data=DATA, fiducials=None, n_
     return saved
 
 
-def plot_grid(name, reference, samples, out, n_samples, show=False, method_truths=None, resolutions=None):
+def plot_grid(name, reference, samples, out, n_samples, show=False, method_truths=None, resolutions=None,
+              *, first_draw=1):
     """Render residuals against each method's own observation before any display scaling."""
     scale = matplotlib.cm.ScalarMappable(matplotlib.colors.Normalize(-3, 3),
                                          plt.get_cmap("RdBu_r").with_extremes(bad="0.5"))
@@ -94,7 +95,7 @@ def plot_grid(name, reference, samples, out, n_samples, show=False, method_truth
                     image_axis.set_title(f"{title}\n{side} px", fontsize=11)
                 else:
                     image_axis.set_title(title)
-        axes[block * row, 0].set_ylabel(f"Sample {row + 1}")
+        axes[block * row, 0].set_ylabel(f"Sample {row + first_draw}")
     caption = f"Fiducial {name}"
     if resolutions:
         caption += "   ·   Residuals use each method’s own truth and observation"
@@ -129,8 +130,9 @@ def plot_samples(methods=("NSPS", "GLINT"), out=OUT, data=DATA, fiducials=None, 
     return saved
 
 
-def plot_overview(previews, resolutions, out, show=False):
-    """Compare the first draw from each method, with the GLINT reference in the first two columns."""
+def plot_overview(previews, resolutions, out, show=False, *, title="Posterior comparison   /   Draw 1",
+                  filename="overview.png"):
+    """Compare draws with the reference and observation in the first two columns."""
     labels = ["Truth", "Observation", *resolutions]
     blocks = 2 if len(previews) > 8 else 1
     per_block = (len(previews) + blocks - 1) // blocks
@@ -140,7 +142,7 @@ def plot_overview(previews, resolutions, out, show=False):
                                                  + [1] * len(labels)})
     for ax in panels.flat:
         ax.set_axis_off()
-    overview.suptitle("Posterior comparison   /   Draw 1", y=1 - 0.12 / overview.get_figheight(),
+    overview.suptitle(title, y=1 - 0.12 / overview.get_figheight(),
                       fontsize=17, weight="bold")
     overview.subplots_adjust(left=0.65 / overview.get_figwidth(), right=0.99, top=1 - 1.05 / overview.get_figheight(),
                              bottom=0.13 / overview.get_figheight(), wspace=0.025, hspace=0.04)
@@ -157,10 +159,10 @@ def plot_overview(previews, resolutions, out, show=False):
             if j == 0:
                 ax.text(-0.06, 0.5, name, transform=ax.transAxes, ha="right", va="center", fontsize=10)
 
-    return finish(overview, Path(out) / "plots/overview.png", show)
+    return finish(overview, Path(out) / "plots" / filename, show)
 
 
-def plot_sample_comparison(samples, resolutions, name, out, n_samples=10, show=False):
+def plot_sample_comparison(samples, resolutions, name, out, n_samples=10, show=False, *, first_draw=1):
     """Keep the method rows and exact draw positions, even if an entire row is absent."""
     methods = list(resolutions)
     columns = min(n_samples, 5)
@@ -181,7 +183,7 @@ def plot_sample_comparison(samples, resolutions, name, out, n_samples=10, show=F
             if index >= n_samples:
                 continue
             if method_index == 0:
-                ax.set_title(f"Draw {index + 1}", fontsize=11)
+                ax.set_title(f"Draw {index + first_draw}", fontsize=11)
             if index in samples[method]:
                 ax.imshow(to_image(samples[method][index]))
     return finish(fig, Path(out) / "plots/samples" / f"{name}.png", show)
