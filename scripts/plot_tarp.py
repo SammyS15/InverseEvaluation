@@ -3,6 +3,7 @@
 Install with python -m pip install tarp==0.1.1 deprecation tqdm
 Run from the project root with python scripts/plot_tarp.py --out results/tarp_package
 Redraw saved curves with python scripts/plot_tarp.py --plots-only --out results
+Add --vjp 75 to evaluate or redraw only glint_fitted_vjp_075.
 Uses Lemos et al. (2023) https://proceedings.mlr.press/v202/lemos23a.html.
 TARP holds a full method and its temporary arrays in CPU memory.
 """
@@ -117,13 +118,15 @@ def plot_comparison(out, curves):
     save_plot(overlay, comparison, "tarp_overlay.png")
 
 
-def replot(out):
+def replot(out, suffixes=SUFFIXES):
     """Use only saved package curves, even if older ranks.npz files coexist."""
     curves = {}
-    for suffix in SUFFIXES:
+    for suffix in suffixes:
         dest = out / f"glint_fitted_vjp_{suffix}"
         path = dest / "tarp" / "curves.npz"
         if not path.exists():
+            if len(suffixes) == 1:
+                raise FileNotFoundError(f"{path} is missing. Run --vjp {suffix} without --plots-only first.")
             continue
         with np.load(path, allow_pickle=False) as saved:
             alpha, boot = saved["alpha"], saved["bootstrap_ecp"]
@@ -133,13 +136,13 @@ def replot(out):
         raise FileNotFoundError(f"No saved TARP curves.npz files under {out}")
     if len(curves) == len(SUFFIXES):
         plot_comparison(out, curves)
-    else:
+    elif len(suffixes) > 1:
         missing = ", ".join(s for s in SUFFIXES if s not in curves)
         print(f"Skipping comparison until package curves are available for {missing}.")
 
 
-def run(data, out, runs, bootstrap, seed):
-    folders = [data / f"glint_fitted_vjp_{suffix}" for suffix in SUFFIXES]
+def run(data, out, runs, bootstrap, seed, suffixes=SUFFIXES):
+    folders = [data / f"glint_fitted_vjp_{suffix}" for suffix in suffixes]
     names = sorted(p.name for p in folders[0].glob("fiducial_*.npz"))
     if len(names) < 2:
         raise ValueError(f"Need at least two fiducials in {folders[0]}")
@@ -167,7 +170,7 @@ def run(data, out, runs, bootstrap, seed):
     if np.any(np.ptp(truths, axis=0) == 0):
         print("Warning: constant pixels across truths may dominate normalized distances.", flush=True)
     curves = {}
-    for folder, suffix in zip(folders, SUFFIXES):
+    for folder, suffix in zip(folders, suffixes):
         print(folder.name, flush=True)
         samples = load_samples(folder, names, truths, shape, draws)
         mc, boot = evaluate(samples, truths, levels, ids, seeds)
@@ -193,13 +196,16 @@ def run(data, out, runs, bootstrap, seed):
                              "bootstrap_mean", "bootstrap_std"])
             writer.writerows(zip(levels, mean, lo, hi, boot.mean(axis=0), boot.std(axis=0)))
         plot_method(dest, levels, boot)
-    plot_comparison(out, curves)
+    if len(curves) == len(SUFFIXES):
+        plot_comparison(out, curves)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("GLINT/results"))
     parser.add_argument("--out", type=Path, default=Path("results"))
+    parser.add_argument("--vjp", type=int, choices=[int(s) for s in SUFFIXES],
+                        help="Process a single VJP value, e.g. 75 or 075 (default: all six)")
     parser.add_argument("--plots-only", action="store_true",
                         help="Redraw completed methods from <out>/<method>/tarp/curves.npz")
     parser.add_argument("--num-runs", type=int, default=100)
@@ -210,7 +216,8 @@ if __name__ == "__main__":
         parser.error("Use at least one run, two bootstrap replicates and a nonnegative seed")
     if args.seed + args.num_runs + args.bootstrap > 2**32:
         parser.error("TARP reference seeds must fit in 32 bits")
+    selected = SUFFIXES if args.vjp is None else (f"{args.vjp:03d}",)
     if args.plots_only:
-        replot(args.out)
+        replot(args.out, selected)
     else:
-        run(args.data, args.out, args.num_runs, args.bootstrap, args.seed)
+        run(args.data, args.out, args.num_runs, args.bootstrap, args.seed, selected)
