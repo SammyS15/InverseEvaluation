@@ -1,7 +1,6 @@
 from dataclasses import dataclass
+from functools import partial
 import math
-import os
-from pathlib import Path
 
 import torch
 from torch import Tensor
@@ -9,74 +8,21 @@ from torch import Tensor
 if __package__:
     from .fitted_likelihood import glint_fitted
     from .likelihood import fixed_nodes, glint, glint_local, glint_vjp
+    from .models import download_model, load_model
     from .quadratic_likelihood import glint_quadratic
 else:
     from fitted_likelihood import glint_fitted
     from likelihood import fixed_nodes, glint, glint_local, glint_vjp
+    from models import download_model, load_model
     from quadratic_likelihood import glint_quadratic
-
-MODEL = "stable-diffusion-v1-5/stable-diffusion-v1-5"
-REVISION = "451f4fe16113bff5a5d2269ed5ad43b0592e9a14"
-MODEL_CACHE = Path(__file__).resolve().parents[2] / "models" / "huggingface"
-
-
-@dataclass
-class Model:
-    pipe: object
-    context: Tensor  # [1, 77, 768] empty SD conditioning
-
-    def epsilon(self, x_t, t):
-        """Differentiable epsilon prediction, including the path needed by glint_vjp."""
-        unet = self.pipe.unet
-        context = self.context.expand(len(x_t), -1, -1)
-        return unet(x_t.to(unet.dtype), t, encoder_hidden_states=context,
-                    return_dict=False)[0].float()
-
-    def decode(self, x_0):
-        """Decode scaled latents to continuous RGB in nominal [-1, 1]."""
-        vae = self.pipe.vae
-        return vae.decode(x_0 / vae.config.scaling_factor, return_dict=False)[0]
 
 
 @dataclass
 class Samples:
     images: Tensor   # [B, S, 3, 512, 512] in [-1, 1]
-    latents: Tensor  # [B, S, 4, 64, 64]
+    latents: Tensor  # [B, S, *model.latent_shape]
     seeds: Tensor    # [B, S]
     flagged: Tensor  # [B, S] withheld rows are zeroed
-
-
-def _model_options(model):
-    options = {
-        "cache_dir": os.environ.get("HF_HUB_CACHE") or str(MODEL_CACHE),
-        "use_safetensors": True,
-    }
-    if model == MODEL:
-        options["revision"] = REVISION
-    return options
-
-
-def download_model():
-    """Cache the standard float32 SD 1.5 weights without loading them."""
-    from diffusers import StableDiffusionPipeline
-
-    return StableDiffusionPipeline.download(MODEL, **_model_options(MODEL))
-
-
-@torch.no_grad()
-def load_model(model=MODEL, *, device=None, offline=False):
-    """Load SD 1.5 in float32 on both CPU and CUDA."""
-    from diffusers import StableDiffusionPipeline
-
-    device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
-    pipe = StableDiffusionPipeline.from_pretrained(
-        model, torch_dtype=torch.float32, local_files_only=offline, **_model_options(model),
-    ).to(device)
-    for module in (pipe.vae, pipe.unet, pipe.text_encoder):
-        module.eval().requires_grad_(False)
-    context, _ = pipe.encode_prompt([""], device, num_images_per_prompt=1,
-                                    do_classifier_free_guidance=False)
-    return Model(pipe, context)
 
 
 def _norm(x):
@@ -169,7 +115,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
             raise ValueError("vjp_steps is only supported by glint_fitted.")
         if type(vjp_steps) is not int or not 0 <= vjp_steps <= steps:
             raise ValueError("vjp_steps must be an integer between 0 and steps.")
-    device = model.context.device
+    device = model.device
     y = torch.as_tensor(observation, device=device).detach()
     if y.ndim < 2 or not y.numel() or y.is_complex() or not torch.isfinite(y).all():
         raise ValueError("Expected finite real observations [B, *measurement].")
@@ -197,14 +143,14 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
         seeds = (starts[:, None] + torch.arange(S)).flatten()
 
     scheduler = DDPMScheduler.from_config(
-        model.pipe.scheduler.config, prediction_type="epsilon", variance_type="fixed_small",
+        model.ddpm_config, prediction_type="epsilon", variance_type="fixed_small",
         timestep_spacing="linspace", steps_offset=0, clip_sample=False, thresholding=False,
     )
     scheduler.set_timesteps(steps)
     times = scheduler.timesteps.to(device)
     alpha_bar = scheduler.alphas_cumprod.to(device)[times]
     rng = [torch.Generator(device=device).manual_seed(i) for i in seeds.tolist()]
-    x_t = randn_tensor((n, 4, 64, 64), generator=rng, device=device, dtype=torch.float32)
+    x_t = randn_tensor((n, *model.latent_shape), generator=rng, device=device, dtype=torch.float32)
     rows = torch.arange(B, device=device).repeat_interleave(S)
     if uses_fit:
         # The same slice owns the same chains at every step of this call.
@@ -218,6 +164,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
         t, ab_t = times[step - 1], alpha_bar[step - 1]
         c_t = 1 - ab_t
         alpha_t, sigma_t = ab_t.sqrt(), c_t.sqrt()
+        predict = partial(model.epsilon, alpha_t=alpha_t, sigma_t=sigma_t)
         offsets = None if uses_fit else sigma_t * z_j
         update = torch.empty_like(x_t)
         if quadratic:
@@ -237,7 +184,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
                         fit_options["vjp_steps"] = vjp_steps
             if quadratic:
                 ll = likelihood(
-                    x_t[part], forward, measurements, std, s_theta=model.epsilon,
+                    x_t[part], forward, measurements, std, s_theta=predict,
                     t=t, alpha_t=alpha_t, sigma_t=sigma_t, prediction="epsilon",
                     **fit_options,
                 )
@@ -247,7 +194,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
                 update[part], ll = posterior_epsilon(
                     x_t[part], forward, measurements, row_std, offsets,
                     weights=weights, chunksize=chunksize, likelihood=likelihood,
-                    s_theta=model.epsilon, t=t, alpha_t=alpha_t, sigma_t=sigma_t,
+                    s_theta=predict, t=t, alpha_t=alpha_t, sigma_t=sigma_t,
                     score_cap=score_cap, **fit_options,
                 )
             if uses_fit:
@@ -263,7 +210,7 @@ def sample_posterior(model, forward, observation, noise_std, *, likelihood=glint
         rgb = model.decode(x_0)
         if not torch.isfinite(rgb).all():
             raise FloatingPointError("Nonfinite VAE output.")
-        rgb, flagged = model.pipe.run_safety_checker(rgb, device, model.context.dtype)
+        rgb, flagged = model.check_images(rgb)
         images.append(rgb.clamp(-1, 1).cpu())
         flags.extend([False] * len(rgb) if flagged is None else flagged)
     flagged = torch.tensor(flags, dtype=torch.bool)

@@ -6,6 +6,7 @@ import time
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from GLINT.src.models import MODEL_NAMES, add_model_argument, load_model
 from GLINT.src.sa1b import IMAGES, KEEP, NOISE_STD, RESULTS, SAMPLE_SEED, observation
 
 
@@ -20,6 +21,7 @@ METHODS = ("glint_local", "glint_quadratic", "glint_fitted")
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
+    add_model_argument(parser)
     parser.add_argument("--method", choices=(*METHODS, "fitted_likelihood"), default="glint_local",
                         help="Posterior sampler (default glint_local). fitted_likelihood selects glint_fitted.")
     parser.add_argument("--vjp-steps", type=int, metavar="N",
@@ -33,11 +35,13 @@ def parse_args():
                         help="Probes evaluated together per chain for glint_local only (default 1).")
     parser.add_argument("--images", type=Path, default=IMAGES, help="Input directory with img_NNN.png.")
     parser.add_argument("--output", type=Path,
-                        help="HFLT_Metrics folder (default GLINT/results/<method>). With --vjp-steps, "
-                             "the parent folder for glint_fitted_vjp_NNN (default GLINT/results).")
-    parser.add_argument("--offline", action="store_true", help="Use cached SD 1.5 weights only.")
+                        help="HFLT_Metrics folder (default GLINT/results/<method> with a _flux suffix "
+                             "for FLUX). With --vjp-steps, the parent folder for the sweep.")
+    parser.add_argument("--offline", action="store_true", help="Use cached model weights only.")
     parser.add_argument("--dry-run", action="store_true", help="Check inputs and assignments without GPUs or writes.")
     args = parser.parse_args()
+    args.model = MODEL_NAMES[args.model]
+    suffix = "" if args.model == "sd" else "_flux"
     if args.method == "fitted_likelihood":
         args.method = "glint_fitted"
     if args.vjp_steps is not None:
@@ -45,12 +49,13 @@ def parse_args():
             parser.error("--vjp-steps requires --method glint_fitted or fitted_likelihood")
         if not 0 <= args.vjp_steps <= STEPS:
             parser.error(f"--vjp-steps must be between 0 and {STEPS}")
-        args.output = (args.output or RESULTS) / f"glint_fitted_vjp_{args.vjp_steps:03d}"
+        args.output = (args.output or RESULTS) / f"glint_fitted_vjp_{args.vjp_steps:03d}{suffix}"
     else:
-        args.output = args.output or RESULTS / args.method
+        name = args.method + suffix
+        args.output = args.output or RESULTS / name
         output = args.output.resolve()
-        if output.parent == RESULTS.resolve() and output.name != args.method and (
-                output.name in METHODS or output.name.startswith("glint_fitted_vjp_")):
+        if output.parent == RESULTS.resolve() and output.name != name and (
+                output.name.removesuffix("_flux") in METHODS or output.name.startswith("glint_fitted_vjp_")):
             parser.error(f"Choose a separate output directory from {output.name}.")
     if args.batch_size < args.observations_per_gpu:
         parser.error("--batch-size must allow at least one chain per concurrent observation")
@@ -60,8 +65,9 @@ def parse_args():
 class Posterior:
     """Accumulate draws in RAM and write one complete HFLT_Metrics fiducial."""
 
-    def __init__(self, folder, index, truth):
+    def __init__(self, folder, index, truth, model="sd"):
         self.path = folder / f"fiducial_{index:03d}.npz"
+        self.model = model
         self.y = truth["y"][:, KEEP]
         self.x_true = (truth["x_true"] + 1) / 2
         self.seed = SAMPLE_SEED + index * MAX_ATTEMPTS
@@ -69,6 +75,9 @@ class Posterior:
         self.samples = None
         if self.path.exists():
             with np.load(self.path) as saved:
+                # Archives created before the choice of prior always used SD 1.5.
+                if str(saved.get("model", "sd")) != self.model:
+                    raise ValueError(f"Different model in {self.path}. Choose another --output.")
                 if (not np.array_equal(saved["x_true"], self.x_true)
                         or not np.array_equal(saved["mask"], KEEP)
                         or saved["samples"].shape != (DRAWS, *self.x_true.shape)):
@@ -84,7 +93,7 @@ class Posterior:
         self.attempts += len(flags)
         if self.count == DRAWS:
             with self.path.open("xb") as output:
-                np.savez(output, x_true=self.x_true, samples=self.samples, mask=KEEP)
+                np.savez(output, x_true=self.x_true, samples=self.samples, mask=KEEP, model=self.model)
             self.samples = None
 
 
@@ -125,10 +134,10 @@ def worker(rank, args, counts):
     from GLINT.src.forward import Inpainting, fitted_inpainting, quadratic_inpainting
     from GLINT.src.likelihood import glint_local
     from GLINT.src.quadratic_likelihood import glint_quadratic
-    from GLINT.src.sampling import load_model, sample_posterior
+    from GLINT.src.sampling import sample_posterior
 
     torch.cuda.set_device(rank)
-    jobs = [Posterior(args.output, i, observation(args.images, i))
+    jobs = [Posterior(args.output, i, observation(args.images, i), args.model)
             for i in range(rank, COUNT, GPUS)]
 
     def report(message):
@@ -142,9 +151,9 @@ def worker(rank, args, counts):
     if all(job.count == DRAWS for job in jobs):
         report("All observations already complete.")
         return
-    report("Loading SD 1.5")
-    model = load_model(device=f"cuda:{rank}", offline=args.offline)
-    keep = torch.from_numpy(KEEP).to(model.context.device)
+    report(f"Loading {args.model}")
+    model = load_model(args.model, device=f"cuda:{rank}", offline=args.offline)
+    keep = torch.from_numpy(KEEP).to(model.device)
     quadratic = args.method == "glint_quadratic"
     if quadratic:
         forward, initializer, coverage = quadratic_inpainting(model, keep)
@@ -183,7 +192,7 @@ def main():
     if args.vjp_steps is not None:
         print(f"Guidance: {args.vjp_steps} VJP steps followed by {STEPS - args.vjp_steps} moment steps.",
               flush=True)
-    print(f"{args.method}: {COUNT} observations x {DRAWS} samples = {COUNT * DRAWS} at 512x512. "
+    print(f"{args.method} ({args.model}): {COUNT} observations x {DRAWS} samples = {COUNT * DRAWS} at 512x512. "
           f"Per GPU: {args.batch_size} chains, {args.observations_per_gpu} observations. "
           f"Output: {args.output}", flush=True)
     for rank in range(GPUS):
@@ -191,7 +200,7 @@ def main():
         print(f"GPU {rank}:", *(f"i{i:03d}" for i in indices), flush=True)
         if args.dry_run:
             for index in indices:
-                Posterior(args.output, index, observation(args.images, index))
+                Posterior(args.output, index, observation(args.images, index), args.model)
     if args.dry_run:
         return
 
