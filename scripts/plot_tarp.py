@@ -2,6 +2,7 @@
 
 Install with python -m pip install tarp==0.1.1 deprecation tqdm
 Run from the project root with python scripts/plot_tarp.py --out results/tarp_package
+Redraw saved curves with python scripts/plot_tarp.py --plots-only --out results
 Uses Lemos et al. (2023) https://proceedings.mlr.press/v202/lemos23a.html.
 TARP holds a full method and its temporary arrays in CPU memory.
 """
@@ -13,8 +14,6 @@ from pathlib import Path
 
 import matplotlib
 import numpy as np
-import tarp
-from tqdm import tqdm
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -49,6 +48,9 @@ def load_samples(folder, names, truths, shape, draws):
 
 def evaluate(samples, truths, levels, ids, seeds):
     """Compute each original or resampled curve with the published TARP package."""
+    import tarp
+    from tqdm import tqdm
+
     def curve(draws, theta, seed):
         # tarp 0.1.1 passes num_alpha_bins to np.histogram. Explicit edges keep
         # every run on [0, 1] even when its observed ranks span a smaller range.
@@ -72,20 +74,17 @@ def evaluate(samples, truths, levels, ids, seeds):
     return mc, boot
 
 
-def draw_axes(ax):
-    ax.set(xlim=(0, 1), ylim=(0, 1), aspect="equal")
-    ax.set_axisbelow(True)
-    ax.grid(color="#e5e9ee", linewidth=0.8)
-    ax.plot([0, 1], [0, 1], "--", color="#253749", lw=1.5, label="Calibrated", zorder=4)
-    ax.spines[["right", "top"]].set_visible(False)
-
-
-def plot_curve(ax, label, color, curve):
-    x, y, lo, hi = curve
-    draw_axes(ax)
-    ax.fill_between(x, lo, hi, color=color, alpha=0.18, linewidth=0)
-    ax.plot(x, y, color=color, lw=2.3)
-    ax.set_title(label, color=color, weight="bold", pad=10)
+def plot_curve(ax, alpha, ecp_bootstrap):
+    """Bootstrap plot from https://github.com/Ciela-Institute/tarp/blob/main/notebooks/test.ipynb."""
+    mean = ecp_bootstrap.mean(axis=0)
+    std = ecp_bootstrap.std(axis=0)
+    ax.plot([0, 1], [0, 1], ls="--", color="k", label="Ideal case")
+    ax.plot(alpha, mean, label="TARP")
+    for k in (1, 2, 3):
+        ax.fill_between(alpha, mean - k * std, mean + k * std, alpha=0.2)
+    ax.legend()
+    ax.set_ylabel("Expected Coverage")
+    ax.set_xlabel("Credibility Level")
 
 
 def save_plot(fig, folder, name):
@@ -94,6 +93,49 @@ def save_plot(fig, folder, name):
     fig.savefig(path, dpi=160, bbox_inches="tight", facecolor="white")
     plt.close(fig)
     print(f"Saved {path}", flush=True)
+
+
+def plot_method(folder, alpha, boot):
+    fig, ax = plt.subplots(1, 1, figsize=(4, 4))
+    plot_curve(ax, alpha, boot)
+    save_plot(fig, folder, "tarp.png")
+
+
+def plot_comparison(out, curves):
+    comparison = out / "glint_fitted_vjp_comparison"
+    panels, axes = plt.subplots(2, 3, figsize=(12, 8), layout="constrained")
+    overlay, ax = plt.subplots(figsize=(6, 5))
+    ax.plot([0, 1], [0, 1], ls="--", color="k", label="Ideal case")
+    for suffix, color, panel in zip(SUFFIXES, COLORS, axes.flat):
+        alpha, boot = curves[suffix]
+        plot_curve(panel, alpha, boot)
+        panel.set_title(f"VJP {suffix}")
+        ax.plot(alpha, boot.mean(axis=0), color=color, label=f"VJP {suffix}")
+    save_plot(panels, comparison, "tarp.png")
+    ax.set(xlabel="Credibility Level", ylabel="Expected Coverage")
+    ax.legend()
+    save_plot(overlay, comparison, "tarp_overlay.png")
+
+
+def replot(out):
+    """Use only saved package curves, even if older ranks.npz files coexist."""
+    curves = {}
+    for suffix in SUFFIXES:
+        dest = out / f"glint_fitted_vjp_{suffix}"
+        path = dest / "tarp" / "curves.npz"
+        if not path.exists():
+            continue
+        with np.load(path, allow_pickle=False) as saved:
+            alpha, boot = saved["alpha"], saved["bootstrap_ecp"]
+        curves[suffix] = (alpha, boot)
+        plot_method(dest, alpha, boot)
+    if not curves:
+        raise FileNotFoundError(f"No saved TARP curves.npz files under {out}")
+    if len(curves) == len(SUFFIXES):
+        plot_comparison(out, curves)
+    else:
+        missing = ", ".join(s for s in SUFFIXES if s not in curves)
+        print(f"Skipping comparison until package curves are available for {missing}.")
 
 
 def run(data, out, runs, bootstrap, seed):
@@ -121,22 +163,18 @@ def run(data, out, runs, bootstrap, seed):
     # One bin for each possible rank including both endpoints.
     levels = np.linspace(0, 1, draws + 2)
     description = f"{n} images × {draws} draws  ·  {runs} random references per image"
-    note = f"Shading shows pointwise 95% intervals from {bootstrap} image bootstraps."
     print(description, flush=True)
     if np.any(np.ptp(truths, axis=0) == 0):
         print("Warning: constant pixels across truths may dominate normalized distances.", flush=True)
-    comparison = out / "glint_fitted_vjp_comparison"
-    panels, axes = plt.subplots(2, 3, figsize=(12, 8.6), sharex=True, sharey=True)
-    overlay, ax = plt.subplots(figsize=(7, 6))
-    draw_axes(ax)
-    for folder, suffix, color, panel in zip(folders, SUFFIXES, COLORS, axes.flat):
+    curves = {}
+    for folder, suffix in zip(folders, SUFFIXES):
         print(folder.name, flush=True)
         samples = load_samples(folder, names, truths, shape, draws)
         mc, boot = evaluate(samples, truths, levels, ids, seeds)
         del samples
         mean = mc.mean(axis=0)
         lo, hi = np.quantile(boot, [0.025, 0.975], axis=0)
-        curve = (levels, mean, lo, hi)
+        curves[suffix] = (levels, boot)
         dest = out / folder.name
         raw = dest / "tarp"
         raw.mkdir(parents=True, exist_ok=True)
@@ -146,41 +184,24 @@ def run(data, out, runs, bootstrap, seed):
                     fiducials=n, samples=draws, num_runs=runs, bootstrap=bootstrap, seed=seed, norm=True,
                     references="random", bins=draws + 1, sample_preprocessing="nearest 8-bit on [0,1]",
                     resampling="paired fiducials with replacement, one new TARP run per resample",
-                    distance="euclidean", region="full", interval="pointwise 95% bootstrap percentile")
+                    distance="euclidean", region="full", interval="pointwise 95% bootstrap percentile",
+                    plot="bootstrap mean with +/- 1, 2, 3 population standard deviations")
         (raw / "settings.json").write_text(json.dumps(meta, indent=2) + "\n")
         with (raw / "coverage.csv").open("w", newline="") as f:
             writer = csv.writer(f)
-            writer.writerow(["credibility", "coverage", "lower_95", "upper_95"])
-            writer.writerows(zip(*curve))
-
-        label = f"VJP {suffix}"
-        single, one = plt.subplots(figsize=(6, 6.5))
-        plot_curve(one, f"TARP  ·  GLINT fitted {label}", color, curve)
-        one.set(xlabel="Nominal credibility", ylabel="Empirical coverage")
-        one.legend(frameon=False, loc="lower right")
-        single.text(0.5, 0.015, description + "\n" + note, ha="center", fontsize=9)
-        single.tight_layout(rect=(0, 0.075, 1, 1))
-        save_plot(single, dest, "tarp.png")
-        plot_curve(panel, label, color, curve)
-        ax.plot(levels, mean, color=color, lw=2, label=label)
-
-    panels.suptitle("TARP coverage  ·  GLINT fitted", fontsize=17, weight="bold")
-    panels.supxlabel("Nominal credibility", y=0.065)
-    panels.supylabel("Empirical coverage")
-    panels.text(0.5, 0.02, description + "  ·  " + note, ha="center", fontsize=10)
-    panels.subplots_adjust(left=0.074, right=0.985, bottom=0.135, top=0.89, hspace=0.27, wspace=0.12)
-    save_plot(panels, comparison, "tarp.png")
-    ax.set(title="TARP coverage  ·  GLINT fitted", xlabel="Nominal credibility", ylabel="Empirical coverage")
-    ax.legend(loc="center left", bbox_to_anchor=(1.01, 0.5), frameon=False)
-    overlay.text(0.5, 0.01, description, ha="center", fontsize=10)
-    overlay.tight_layout(rect=(0, 0.04, 1, 1))
-    save_plot(overlay, comparison, "tarp_overlay.png")
+            writer.writerow(["credibility", "coverage", "lower_95", "upper_95",
+                             "bootstrap_mean", "bootstrap_std"])
+            writer.writerows(zip(levels, mean, lo, hi, boot.mean(axis=0), boot.std(axis=0)))
+        plot_method(dest, levels, boot)
+    plot_comparison(out, curves)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", type=Path, default=Path("GLINT/results"))
     parser.add_argument("--out", type=Path, default=Path("results"))
+    parser.add_argument("--plots-only", action="store_true",
+                        help="Redraw completed methods from <out>/<method>/tarp/curves.npz")
     parser.add_argument("--num-runs", type=int, default=100)
     parser.add_argument("--bootstrap", type=int, default=200)
     parser.add_argument("--seed", type=int, default=0)
@@ -189,4 +210,7 @@ if __name__ == "__main__":
         parser.error("Use at least one run, two bootstrap replicates and a nonnegative seed")
     if args.seed + args.num_runs + args.bootstrap > 2**32:
         parser.error("TARP reference seeds must fit in 32 bits")
-    run(args.data, args.out, args.num_runs, args.bootstrap, args.seed)
+    if args.plots_only:
+        replot(args.out)
+    else:
+        run(args.data, args.out, args.num_runs, args.bootstrap, args.seed)
