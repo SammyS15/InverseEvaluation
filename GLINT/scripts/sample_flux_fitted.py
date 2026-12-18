@@ -9,7 +9,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "src")]
-from GLINT.scripts.sample_sa1b import COUNT, GPUS, MAX_ATTEMPTS, STEPS
+from GLINT.scripts.sample_sa1b import COUNT, GPUS, MAX_ATTEMPTS
 from GLINT.src.models import load_model
 from GLINT.src.sa1b import IMAGES, KEEP, NOISE_STD, RESULTS, SAMPLE_SEED, observation
 
@@ -20,16 +20,22 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batch-size", type=int, default=4, help="Concurrent observations per GPU.")
     parser.add_argument("--gpus", type=int, default=GPUS)
-    parser.add_argument("--vjp-steps", type=int, default=210, help="Initial VJP steps out of 300.")
+    parser.add_argument("--steps", type=int, default=50, help="Total DDPM steps per draw (default 50).")
+    parser.add_argument("--vjp-steps", type=int, help="Initial VJP steps (default half), then moment guidance.")
     parser.add_argument("--images", type=Path, default=IMAGES)
     parser.add_argument("--output", type=Path, help="Separate folder for samples and plots.")
     parser.add_argument("--dry-run", action="store_true", help="Check the batch plan and inputs without GPUs.")
     args = parser.parse_args(argv)
     if args.batch_size < 1 or not 1 <= args.gpus <= COUNT:
         parser.error(f"Use a positive batch size and 1 to {COUNT} GPUs.")
-    if not 0 <= args.vjp_steps <= STEPS:
-        parser.error(f"--vjp-steps must be between 0 and {STEPS}.")
-    args.output = args.output or RESULTS / "flux_fitted_preview" / f"vjp_{args.vjp_steps:03d}"
+    if not 2 <= args.steps <= 300:
+        parser.error("--steps must be between 2 and 300 for fitted GLINT.")
+    if args.vjp_steps is None:
+        args.vjp_steps = args.steps // 2
+    if not 0 <= args.vjp_steps <= args.steps:
+        parser.error(f"--vjp-steps must be between 0 and {args.steps}.")
+    name = f"steps_{args.steps:03d}_vjp_{args.vjp_steps:03d}"
+    args.output = args.output or RESULTS / "flux_fitted_preview" / name
     return args
 
 
@@ -44,19 +50,20 @@ def seed(index):
     return SAMPLE_SEED + index * MAX_ATTEMPTS
 
 
-def draw_batch(model, operator, measurements, indices, vjp_steps, report):
+def draw_batch(model, operator, measurements, indices, args, report):
     from GLINT.src.fitted_likelihood import glint_fitted
     from GLINT.src.sampling import sample_posterior
 
     def progress(step, total):
-        if step % 50 == 0 or step == total:
-            report(f"DDPM {step}/{total}")
+        if step % 10 == 0 or step in (args.vjp_steps, total):
+            phase = "VJP" if step <= args.vjp_steps else "moment"
+            report(f"DDPM {step}/{total} ({phase})")
 
     forward, initializer, coverage = operator
     result = sample_posterior(
         model, forward, measurements, NOISE_STD, likelihood=glint_fitted,
-        initializer=initializer, coverage=coverage, vjp_steps=vjp_steps,
-        draws=1, batch_size=len(indices), steps=STEPS, seed=[seed(i) for i in indices],
+        initializer=initializer, coverage=coverage, vjp_steps=args.vjp_steps,
+        draws=1, batch_size=len(indices), steps=args.steps, seed=[seed(i) for i in indices],
         on_step=progress,
     )
     if result.flagged.any():
@@ -71,7 +78,9 @@ def load_batch(args, indices):
         path = args.output / f"fiducial_{i:03d}.npz"
         if path.exists():
             with np.load(path) as data:
-                if (str(data.get("model")) != "flux" or data.get("vjp_steps") != args.vjp_steps
+                # Older previews always ran 300 steps.
+                if (str(data.get("model")) != "flux" or data.get("steps", 300) != args.steps
+                        or data.get("vjp_steps") != args.vjp_steps
                         or data.get("seed") != seed(i) or not np.array_equal(data["mask"], KEEP)
                         or not np.array_equal(data["x_true"], (ref["x_true"] + 1) / 2)
                         or data["samples"].shape != (1, *ref["x_true"].shape)):
@@ -121,12 +130,12 @@ def worker(rank, args):
                 operator = fitted_inpainting(model, torch.from_numpy(KEEP).to(model.device))
             report("Sampling " + ", ".join(f"i{i:03d}" for i in pending))
             y = np.stack([references[i]["y"][:, KEEP] for i in pending])
-            draws = draw_batch(model, operator, y, pending, args.vjp_steps, report)
+            draws = draw_batch(model, operator, y, pending, args, report)
             for i, sample in zip(pending, draws, strict=True):
                 samples[i] = sample
                 with (args.output / f"fiducial_{i:03d}.npz").open("xb") as handle:
                     np.savez(handle, x_true=(references[i]["x_true"] + 1) / 2, samples=(sample[None] + 1) / 2,
-                             mask=KEEP, model="flux", seed=seed(i), vjp_steps=args.vjp_steps)
+                             mask=KEEP, model="flux", seed=seed(i), steps=args.steps, vjp_steps=args.vjp_steps)
         filename = f"batches/gpu_{rank}_batch_{number:02d}.png"
         path = plot_batch(args.output, references, samples, filename)
         report(f"Saved {path}")
@@ -134,7 +143,8 @@ def worker(rank, args):
 
 def main():
     args = parse_args()
-    print(f"FLUX.2 fitted GLINT | {COUNT} observations x 1 draw | {args.vjp_steps}/{STEPS} VJP steps"
+    print(f"FLUX.2 fitted GLINT | {COUNT} observations x 1 draw | {args.steps} DDPM steps "
+          f"({args.vjp_steps} VJP, {args.steps - args.vjp_steps} moment)"
           f"\nOutput: {args.output}", flush=True)
     for rank in range(args.gpus):
         for number, indices in enumerate(batches(rank, args), 1):
