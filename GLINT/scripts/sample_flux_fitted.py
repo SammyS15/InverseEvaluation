@@ -59,8 +59,7 @@ def parse_args(argv=None):
     else:
         default = RESULTS / "flux" / args.method / f"{name}_samples_{args.samples}"
     args.output = args.output or default
-    variant = args.method.removeprefix("glint_").replace("vjp", "VJP") if args.method != "glint" else ""
-    args.label = f"GLINT {variant}".strip() + " (FLUX)"
+    args.label = args.method.replace("glint", "GLINT").replace("_", " ").replace("vjp", "VJP") + " (FLUX)"
     return args
 
 
@@ -134,7 +133,6 @@ class Posterior:
     """Checkpoint a prefix of draws on disk, then publish one archive per observation."""
 
     def __init__(self, args, i):
-        self.index = i
         self.ref = observation(args.images, i)
         self.path = args.output / f"fiducial_{i:03d}.npz"
         self.state = args.output / f".progress_{i:03d}.npz"
@@ -218,12 +216,12 @@ def plot_batch(args, jobs, batch, rank, number):
         start = draw // PAGE_SIZE * PAGE_SIZE
         job = jobs[i]
         name = f"i{i:03d}"
-        if args.samples > PAGE_SIZE:
-            name += f"_draws_{start + 1:03d}-{end:03d}"
+        page = f"_draws_{start + 1:03d}-{end:03d}" if args.samples > PAGE_SIZE else ""
         samples = {args.label: dict(enumerate(job.images(start, end)))}
         ref = dict(job.ref, mask=KEEP, config=json.dumps({"sigma": NOISE_STD}))
-        plot_grid(name, ref, samples, args.output, end - start, first_draw=start + 1)
-        plot_sample_comparison(samples, resolutions, name, args.output, end - start, first_draw=start + 1)
+        options = dict(n_samples=end - start, first_draw=start + 1, filename=f"{name}{page}.png")
+        plot_grid(name, ref, samples, args.output, **options)
+        plot_sample_comparison(samples, resolutions, name, args.output, **options)
 
 
 def worker(rank, args):

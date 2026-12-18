@@ -47,7 +47,7 @@ def plot_grids(methods=("NSPS", "GLINT"), out=OUT, data=DATA, fiducials=None, n_
 
 
 def plot_grid(name, reference, samples, out, n_samples, show=False, method_truths=None, resolutions=None,
-              *, first_draw=1):
+              *, first_draw=1, filename=None):
     """Render residuals against each method's own observation before any display scaling."""
     scale = matplotlib.cm.ScalarMappable(matplotlib.colors.Normalize(-3, 3),
                                          plt.get_cmap("RdBu_r").with_extremes(bad="0.5"))
@@ -104,7 +104,7 @@ def plot_grid(name, reference, samples, out, n_samples, show=False, method_truth
     colorbar_axis = figure.add_axes((0.2, 0.45 / height, 0.6, 0.15 / height))
     figure.colorbar(scale, cax=colorbar_axis, orientation="horizontal", extend="both",
                     label="residual / sigma, RGB combined")
-    return finish(figure, Path(out) / "plots/grids" / f"{name}.png", show)
+    return finish(figure, Path(out) / "plots/grids" / (filename or f"{name}.png"), show)
 
 
 def plot_samples(methods=("NSPS", "GLINT"), out=OUT, data=DATA, fiducials=None, n_samples=10, n_columns=5,
@@ -155,20 +155,23 @@ def plot_overview(previews, resolutions, out, show=False, *, title="Posterior co
                 ax.imshow(to_image(image))
             if row == 0:
                 side = resolutions[label] if label in resolutions else image.shape[-1]
-                ax.set_title(f"{label}\n{side} × {side}", fontsize=10, color=COLORS.get(label, "#26364a"))
+                ax.set_title(f"{label}\n{side} × {side}", fontsize=9 if len(label) > 18 else 10,
+                             color=COLORS.get(label, "#26364a"))
             if j == 0:
                 ax.text(-0.06, 0.5, name, transform=ax.transAxes, ha="right", va="center", fontsize=10)
 
     return finish(overview, Path(out) / "plots" / filename, show)
 
 
-def plot_sample_comparison(samples, resolutions, name, out, n_samples=10, show=False, *, first_draw=1):
+def plot_sample_comparison(samples, resolutions, name, out, n_samples=10, show=False, *,
+                           first_draw=1, filename=None):
     """Keep the method rows and exact draw positions, even if an entire row is absent."""
     methods = list(resolutions)
     columns = min(n_samples, 5)
     rows = len(methods) * ((n_samples + columns - 1) // columns)
-    fig, axes = plt.subplots(rows, columns, squeeze=False, figsize=(columns * 2.7 + 1.65, rows * 2.8 + 0.8))
-    fig.subplots_adjust(left=1.53 / fig.get_figwidth(), right=0.992, top=1 - 0.83 / fig.get_figheight(),
+    margin = max(1.53, 0.35 + 0.09 * max(map(len, methods)))
+    fig, axes = plt.subplots(rows, columns, squeeze=False, figsize=(columns * 2.7 + margin + 0.12, rows * 2.8 + 0.8))
+    fig.subplots_adjust(left=margin / fig.get_figwidth(), right=0.992, top=1 - 0.83 / fig.get_figheight(),
                         bottom=0.012, wspace=0.025, hspace=0.15)
     fig.suptitle(f"Posterior samples   /   {name}", y=1 - 0.12 / fig.get_figheight(), fontsize=16, weight="bold")
     for r, axes_row in enumerate(axes):
@@ -186,7 +189,7 @@ def plot_sample_comparison(samples, resolutions, name, out, n_samples=10, show=F
                 ax.set_title(f"Draw {index + first_draw}", fontsize=11)
             if index in samples[method]:
                 ax.imshow(to_image(samples[method][index]))
-    return finish(fig, Path(out) / "plots/samples" / f"{name}.png", show)
+    return finish(fig, Path(out) / "plots/samples" / (filename or f"{name}.png"), show)
 
 
 def plot_metrics(out=OUT, show=False):
